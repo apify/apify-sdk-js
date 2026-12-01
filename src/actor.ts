@@ -178,7 +178,8 @@ export interface Timeout {
 
 export interface ChildRunOptions {
     /**
-     * Local name for the child run, unique across all Actors and tasks started by this run.
+     * Local name for the child run, unique across all Actors and tasks started by this run. It can contain only
+     * letters, digits, `_` and `-`.
      *
      * If a run is already tracked under this name, it is returned in whatever status it is in instead of starting
      * a new one, including after a migration or resurrection of this run. Only a tracked run that no longer exists
@@ -822,9 +823,9 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && !runName) throw new Error('`abortWithParent` requires `runName`.');
+        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (!runName) return client.actor(actorId).call(input, { ...rest, runTimeoutSecs });
+        if (runName === undefined) return client.actor(actorId).call(input, { ...rest, runTimeoutSecs });
 
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
         const startOptions = { ...otherOptions, runTimeoutSecs, timeoutSecs, signal };
@@ -876,9 +877,9 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && !runName) throw new Error('`abortWithParent` requires `runName`.');
+        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (!runName) return client.actor(actorId).start(input, { ...rest, runTimeoutSecs });
+        if (runName === undefined) return client.actor(actorId).start(input, { ...rest, runTimeoutSecs });
 
         const startOptions = { ...rest, runTimeoutSecs };
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
@@ -976,9 +977,9 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && !runName) throw new Error('`abortWithParent` requires `runName`.');
+        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (!runName) return client.task(taskId).call(input, { ...rest, runTimeoutSecs });
+        if (runName === undefined) return client.task(taskId).call(input, { ...rest, runTimeoutSecs });
 
         const { waitSecs, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
         const startOptions = { ...otherOptions, runTimeoutSecs, timeoutSecs, signal };
@@ -1040,9 +1041,9 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && !runName) throw new Error('`abortWithParent` requires `runName`.');
+        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (!runName) return client.task(taskId).start(input, { ...rest, runTimeoutSecs });
+        if (runName === undefined) return client.task(taskId).start(input, { ...rest, runTimeoutSecs });
 
         const startOptions = { ...rest, runTimeoutSecs };
         const { run } = await this.#childRunTracker.startOrResumeChildRun(

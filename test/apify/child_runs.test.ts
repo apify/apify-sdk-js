@@ -80,6 +80,11 @@ describe('child run tracking with `runName`', () => {
         expect(await getRegistry(actor)).toEqual({ runs: { [key]: stored } });
     });
 
+    test.each(['', 'a.b', 'a b', 'ž'])('start() throws for the invalid run name "%s"', async (invalidName) => {
+        await expect(newActor().start(actId, input, { runName: invalidName })).rejects.toThrow(/Invalid run name/);
+        expect(startSpy).not.toBeCalled();
+    });
+
     test.each(['READY', 'RUNNING', 'SUCCEEDED', 'FAILED', 'ABORTING', 'ABORTED', 'TIMING-OUT', 'TIMED-OUT'] as const)(
         'start() returns the tracked run in the %s status',
         async (status) => {
