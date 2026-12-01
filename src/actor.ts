@@ -189,8 +189,7 @@ export interface ChildRunOptions {
     runName?: string;
     /**
      * Gracefully abort the child run when this run is gracefully aborted, or when it exits with a non-zero exit code
-     * (`Actor.fail()`, `Actor.exit()` with a non-zero `exitCode`, or an error thrown in `Actor.main()`). Requires
-     * `runName`.
+     * (`Actor.fail()`, `Actor.exit()` with a non-zero `exitCode`, or an error thrown in `Actor.main()`).
      *
      * A call under a `runName` that is already recorded replaces the recorded value, unless the option is left out.
      * Once this run is being aborted, a call with this option throws instead of starting or returning a run. A hard
@@ -832,14 +831,15 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
-
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
         const startOptions = { ...otherOptions, runTimeoutSecs, timeoutSecs, signal };
         const start = async () => client.actor(actorId).start(input, startOptions);
         const { run, resumed } =
             runName === undefined
-                ? { run: await this.#childRunTracker.startChildRun(client, start), resumed: false }
+                ? {
+                      run: await this.#childRunTracker.startChildRun(client, abortWithParent ?? false, start),
+                      resumed: false,
+                  }
                 : await this.#childRunTracker.startOrResumeChildRun(
                       client,
                       runName,
@@ -888,12 +888,10 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
-
         const startOptions = { ...rest, runTimeoutSecs };
         const start = async () => client.actor(actorId).start(input, startOptions);
 
-        if (runName === undefined) return this.#childRunTracker.startChildRun(client, start);
+        if (runName === undefined) return this.#childRunTracker.startChildRun(client, abortWithParent ?? false, start);
 
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
@@ -990,14 +988,12 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
-
         const { waitSecs, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
         const startOptions = { ...otherOptions, runTimeoutSecs, timeoutSecs, signal };
         const start = async () => client.task(taskId).start(input, startOptions);
         const run =
             runName === undefined
-                ? await this.#childRunTracker.startChildRun(client, start)
+                ? await this.#childRunTracker.startChildRun(client, abortWithParent ?? false, start)
                 : (
                       await this.#childRunTracker.startOrResumeChildRun(
                           client,
@@ -1059,12 +1055,10 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
-
         const startOptions = { ...rest, runTimeoutSecs };
         const start = async () => client.task(taskId).start(input, startOptions);
 
-        if (runName === undefined) return this.#childRunTracker.startChildRun(client, start);
+        if (runName === undefined) return this.#childRunTracker.startChildRun(client, abortWithParent ?? false, start);
 
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,

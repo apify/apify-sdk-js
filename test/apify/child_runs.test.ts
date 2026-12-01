@@ -441,16 +441,52 @@ describe('child run tracking with `runName`', () => {
                 .mockResolvedValue({ ...startedRun, status: 'ABORTING' } as ActorRun);
         });
 
-        test.each(['start', 'call', 'startTask', 'callTask'] as const)(
-            '%s() with `abortWithParent` throws without a run name',
+        test.each(['start', 'startTask'] as const)(
+            'aborting the parent aborts a child run started by %s() with `abortWithParent` and without a run name',
             async (method) => {
-                await expect(newActor()[method](actId, input, { abortWithParent: true })).rejects.toThrow(
-                    /requires `runName`/,
-                );
-                expect(startSpy).not.toBeCalled();
-                expect(taskStartSpy).not.toBeCalled();
+                const { actor, events } = await newInitializedActor();
+                await actor[method](actId, input, { abortWithParent: true });
+
+                await abortParent(events);
+
+                expect(abortedRunIds()).toEqual([startedRun.id]);
+                expect((await getRegistry(actor))!.runs[`run:${startedRun.id}`].abortWithParent).toBe(true);
             },
         );
+
+        test('once the parent is aborting, a call without a run name with `abortWithParent` throws', async () => {
+            const { actor, events } = await newInitializedActor();
+            await abortParent(events);
+
+            await expect(actor.start(actId, input, { abortWithParent: true })).rejects.toThrow(/being aborted/);
+            expect(startSpy).not.toBeCalled();
+
+            await actor.start(actId, input);
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('a child run without a run name whose start is in flight when the parent is aborted is aborted once started', async () => {
+            const { actor, events } = await newInitializedActor();
+            let finishStart!: () => void;
+            const startCalled = new Promise<void>((resolve) => {
+                startSpy.mockImplementation(async () => {
+                    resolve();
+                    return new Promise((resolveStart) => {
+                        finishStart = () => resolveStart(startedRun);
+                    });
+                });
+            });
+
+            const started = actor.start(actId, input, { abortWithParent: true });
+            await startCalled;
+            events.emit(ACTOR_EVENT_NAMES.ABORTING);
+            expect(abortSpy).not.toBeCalled();
+            finishStart();
+            await started;
+            await events.waitForAllListenersToComplete();
+
+            expect(abortedRunIds()).toEqual([startedRun.id]);
+        });
 
         test('aborting the parent gracefully aborts only the child runs started with `abortWithParent`', async () => {
             const { actor, events } = await newInitializedActor();

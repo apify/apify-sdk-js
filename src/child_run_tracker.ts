@@ -128,6 +128,8 @@ export class ChildRunTracker {
     private locks = new Map<string, ReentrantAsyncLock>();
     /** Set once this run starts aborting its child runs, after which no run with `abortWithParent` is started. */
     private aborting?: Promise<void>;
+    /** Starts of runs without a run name that are not recorded yet, which the abort waits for. */
+    private startsInFlight = new Set<Promise<ActorRun>>();
 
     /**
      * Returns the child run recorded under `runName` in whatever status it is in. Starts a new one using `start` and
@@ -199,14 +201,27 @@ export class ChildRunTracker {
     /**
      * Starts a child run without a run name using `start`, and records it under its ID.
      */
-    async startChildRun(client: ApifyClient, start: () => Promise<ActorRun>): Promise<ActorRun> {
+    async startChildRun(client: ApifyClient, abortWithParent: boolean, start: () => Promise<ActorRun>) {
         await this.load();
 
-        const run = await start();
-        const key = RUN_KEY_PREFIX + run.id;
-        await this.record(key, { runId: run.id, status: run.status, abortWithParent: false });
-        this.clients.set(key, client);
-        return run;
+        if (abortWithParent && this.aborting) {
+            throw new Error('A child run with `abortWithParent` was not started, because this run is being aborted.');
+        }
+
+        const starting = (async () => {
+            const run = await start();
+            const key = RUN_KEY_PREFIX + run.id;
+            await this.record(key, { runId: run.id, status: run.status, abortWithParent });
+            this.clients.set(key, client);
+            return run;
+        })();
+
+        this.startsInFlight.add(starting);
+        try {
+            return await starting;
+        } finally {
+            this.startsInFlight.delete(starting);
+        }
     }
 
     /**
@@ -251,7 +266,9 @@ export class ChildRunTracker {
     }
 
     private async abortMarkedRuns(defaultClient: ApifyClient) {
+        const startsInFlight = [...this.startsInFlight];
         const aborts = (async () => {
+            await Promise.allSettled(startsInFlight);
             const { runs } = await this.load();
             const keys = new Set([...Object.keys(runs), ...this.locks.keys()]);
 
