@@ -197,8 +197,8 @@ export interface ChildRunOptions {
      * e.g. with `resurrect()` on its client from `Actor.childRuns()`, keeps its finished status in the record and is
      * not aborted either.
      *
-     * A run started with a custom `token` is aborted with that token, except for a run started before a migration or
-     * resurrection of this run, which is aborted with the default client.
+     * It cannot be combined with `token`, since the token is not stored, and a run started before a migration or
+     * resurrection of this run could not be aborted with it.
      * @default false
      */
     abortWithParent?: boolean;
@@ -829,6 +829,11 @@ export class Actor<Data extends Dictionary = Dictionary> {
     async call(actorId: string, input?: ActorInput, options: CallOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
         const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
+
+        if (token && abortWithParent) {
+            throw new Error('`abortWithParent` cannot be combined with `token`, since the token is not stored.');
+        }
+
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
@@ -886,6 +891,11 @@ export class Actor<Data extends Dictionary = Dictionary> {
     async start(actorId: string, input?: ActorInput, options: StartOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
         const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
+
+        if (token && abortWithParent) {
+            throw new Error('`abortWithParent` cannot be combined with `token`, since the token is not stored.');
+        }
+
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         const startOptions = { ...rest, runTimeoutSecs };
@@ -986,6 +996,11 @@ export class Actor<Data extends Dictionary = Dictionary> {
     async callTask(taskId: string, input?: Dictionary, options: CallTaskOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
         const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
+
+        if (token && abortWithParent) {
+            throw new Error('`abortWithParent` cannot be combined with `token`, since the token is not stored.');
+        }
+
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         const { waitSecs, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
@@ -1053,6 +1068,11 @@ export class Actor<Data extends Dictionary = Dictionary> {
     async startTask(taskId: string, input?: Dictionary, options: StartTaskOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
         const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
+
+        if (token && abortWithParent) {
+            throw new Error('`abortWithParent` cannot be combined with `token`, since the token is not stored.');
+        }
+
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         const startOptions = { ...rest, runTimeoutSecs };
