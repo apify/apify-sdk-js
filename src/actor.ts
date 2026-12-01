@@ -2693,9 +2693,12 @@ export class Actor<Data extends Dictionary = Dictionary> {
             getChargingManager: () => this.#chargingManager,
         };
 
+        // Crawlers leave retries to the storage backend; 3 matches what they used to add on top of the client.
+        const { maxRetries = 3 } = (this.configuration.storageClientOptions ?? {}) as ApifyClientOptions;
+
         return (this.#cachedStorageBackend ??= new SmartApifyStorageBackend({
             cloudStorageBackend: new ChargingStorageBackend(
-                new ApifyStorageBackend(this.apifyClient, {
+                new ApifyStorageBackend(this.newClient({ maxRetries }), {
                     configuration: this.configuration,
                     requestQueueAccess: this.#requestQueueAccess,
                 }),
