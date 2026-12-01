@@ -103,7 +103,7 @@
         "lint-staged": "^17.6.1",
         "oxfmt": "0.80.0",
         "oxlint": "1.95.0",
-        "oxlint-tsgolint": "7.0.2008",
+        "oxlint-tsgolint": "7.0.2009",
         "playwright": "^1.65.1",
         "puppeteer": "^25.18.1",
         "rimraf": "^6.1.4",
@@ -111,11 +111,11 @@
         "typescript": "~7.0.2",
         "vitest": "^5.1.1"
     },
-    "packageManager": "pnpm@12.23.0",
+    "packageManager": "pnpm@12.25.1",
     "devEngines": {
         "packageManager": {
             "name": "pnpm",
-            "version": "12.23.0",
+            "version": "12.25.1",
             "onFail": "warn"
         }
     }

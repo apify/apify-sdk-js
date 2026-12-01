@@ -145,7 +145,7 @@ jobs:
             GITHUB_TOKEN: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
         steps:
             - name: Create release
-              uses: softprops/action-gh-release@v3.0.4
+              uses: softprops/action-gh-release@v3.0.5
               with:
                   tag_name: ${{ needs.update_changelog.outputs.tag_name }}
                   name: ${{ needs.update_changelog.outputs.version_number }}
