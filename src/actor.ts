@@ -194,7 +194,9 @@ export interface ChildRunOptions {
      *
      * A call under a `runName` that is already recorded replaces the recorded value, unless the option is left out.
      * Once this run is being aborted, a call with this option throws instead of starting or returning a run. A hard
-     * abort, timeout or crash of this run leaves the child run running.
+     * abort, timeout or crash of this run leaves the child run running. A finished child run that is resurrected,
+     * e.g. with `resurrect()` on its client from `Actor.childRuns()`, keeps its finished status in the record and is
+     * not aborted either.
      *
      * A run started with a custom `token` is aborted with that token, except for a run started before a migration or
      * resurrection of this run, which is aborted with the default client.

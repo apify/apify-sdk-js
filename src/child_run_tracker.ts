@@ -109,6 +109,7 @@ const getRecordedRun = async (runClient: RunClient) => {
     return run;
 };
 
+const ACTIVE_STATUSES = ['READY', 'RUNNING', 'ABORTING', 'TIMING-OUT'];
 const ABORTED_STATUSES = ['ABORTING', 'ABORTED'];
 
 /**
@@ -226,9 +227,9 @@ export class ChildRunTracker {
     }
 
     /**
-     * Gracefully aborts each recorded run with `abortWithParent`, once, and makes any later start with
-     * `abortWithParent` throw. A start in flight is waited for, so the run it starts is aborted too. Resolves after
-     * {@link ABORT_WITH_PARENT_TIMEOUT_MILLIS} at the latest, leaving the aborts still in progress to go on.
+     * Gracefully aborts each recorded run with `abortWithParent` and an active recorded status, once, and makes any
+     * later start with `abortWithParent` throw. A start in flight is waited for, so the run it starts is aborted too.
+     * Resolves after {@link ABORT_WITH_PARENT_TIMEOUT_MILLIS} at the latest, leaving the aborts still in progress to go on.
      */
     async abortRunsWithParent(defaultClient: ApifyClient) {
         this.aborting ??= this.abortMarkedRuns(defaultClient);
@@ -244,7 +245,7 @@ export class ChildRunTracker {
                 [...keys].map(async (key) =>
                     this.getLock(key).runExclusive(async () => {
                         const recorded = this.registry.runs[key];
-                        if (!recorded?.abortWithParent) return;
+                        if (!recorded?.abortWithParent || !ACTIVE_STATUSES.includes(recorded.status)) return;
 
                         const { runId } = recorded;
                         try {

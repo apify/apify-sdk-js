@@ -476,6 +476,15 @@ describe('child run tracking with `runName`', () => {
             expect(abortedRunIds()).toEqual([startedRun.id]);
         });
 
+        test('aborting the parent skips a child run whose recorded status is terminal', async () => {
+            const { actor, events } = await newInitializedActor();
+            await actor.call(actId, input, { runName, abortWithParent: true });
+
+            await abortParent(events);
+
+            expect(abortSpy).not.toBeCalled();
+        });
+
         test('aborting the parent aborts a recorded run of a kind this SDK does not know', async () => {
             await (
                 await newActor().openKeyValueStore()
