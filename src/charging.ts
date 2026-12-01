@@ -9,7 +9,7 @@ import type { Configuration } from './configuration.js';
 import { ReentrantAsyncLock } from './utils.js';
 
 /** Key of the default key-value store record that carries the charged event counts across a container restart. */
-export const CHARGING_STATE_KEY = '__ACTOR_CHARGING_STATE';
+export const CHARGING_STATE_KEY = 'APIFY_ACTOR_CHARGING_STATE';
 
 const chargingStateSchema = z.object({
     chargedEventCounts: z.record(z.string(), z.number().int().nonnegative()),
