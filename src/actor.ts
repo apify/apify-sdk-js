@@ -178,25 +178,19 @@ export interface Timeout {
 
 export interface ChildRunOptions {
     /**
-     * Local name for the child run, unique across all Actors and tasks started by this run. It can contain only
-     * letters, digits, `_` and `-`.
+     * Local name for the child run, unique across all Actors and tasks started by this run.
      *
-     * If a run is already recorded under this name, it is returned in whatever status it is in instead of starting
-     * a new one, including after a migration or resurrection of this run. Only a recorded run that no longer exists
-     * is replaced by a new one. Reusing the name for a different Actor, task, input, `build`, `forcePermissionLevel`
-     * or `webhooks` throws.
+     * If a run is already tracked under this name, it is returned in whatever status it is in instead of starting
+     * a new one, including after a migration or resurrection of this run. Only a tracked run that no longer exists
+     * is replaced by a new one. Reusing the name for a different Actor, task or input throws.
      */
     runName?: string;
     /**
-     * Gracefully abort the child run when this run is gracefully aborted, or when it exits with a non-zero exit code
-     * (`Actor.fail()`, `Actor.exit()` with a non-zero `exitCode`, or an error thrown in `Actor.main()`). Requires
-     * `runName`.
+     * Gracefully abort the child run when this run is gracefully aborted. Requires `runName`.
      *
-     * A call under a `runName` that is already recorded replaces the recorded value, unless the option is left out.
-     * Once this run is being aborted, a call with this option throws instead of starting or returning a run. A hard
-     * abort, timeout or crash of this run leaves the child run running. A finished child run that is resurrected,
-     * e.g. with `resurrect()` on its client from `Actor.childRuns()`, keeps its finished status in the record and is
-     * not aborted either.
+     * The latest call under the same `runName` sets the value. Once this run is being aborted, a call with this option
+     * throws instead of starting or returning a run. A hard abort, timeout or crash of this run leaves
+     * the child run running.
      *
      * A run started with a custom `token` is aborted with that token, except for a run started before a migration or
      * resurrection of this run, which is aborted with the default client.
@@ -204,16 +198,6 @@ export interface ChildRunOptions {
      */
     abortWithParent?: boolean;
 }
-
-/**
- * Client for a child run, as returned by {@apilink Actor.childRuns}. Its properties are a snapshot of the time of the call.
- */
-export type ChildRunClient = RunClient & {
-    /** The `runName` of the call that started the run. */
-    readonly runName?: string;
-    /** Whether the run is aborted together with this run. */
-    readonly abortWithParent: boolean;
-};
 
 export interface CallOptions
     extends Omit<ActorCallOptions, 'runTimeoutSecs' | 'maxItems'>, Token, Timeout, ChildRunOptions {}
@@ -408,7 +392,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
     #actorPromise?: Promise<ActorResource | undefined>;
 
-    /** Aborts the child runs started with `abortWithParent` on the `aborting` event, or on a non-zero exit. */
+    /** Aborts the child runs started with `abortWithParent` on the `aborting` event. */
     readonly #abortChildRunsWithParent = async () => this.#childRunTracker.abortRunsWithParent(this.apifyClient);
 
     /** How Apify platform request queues are consumed; set from {@link InitOptions.requestQueueAccess}. */
@@ -689,10 +673,6 @@ export class Actor<Data extends Dictionary = Dictionary> {
             this.off(ACTOR_EVENT_NAMES.MIGRATING, this.#gracefulShutdownHandlers.migrating);
         }
 
-        if (options.exitCode !== EXIT_CODES.SUCCESS) {
-            await this.#abortChildRunsWithParent();
-        }
-
         // Writes the charged event counts one last time, so that a resurrected run continues from them.
         await this.#chargingManager.teardown();
 
@@ -828,19 +808,19 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async call(actorId: string, input?: ActorInput, options: CallOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
+        const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
+        if (abortWithParent && !runName) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (runName === undefined) return client.actor(actorId).call(input, { ...rest, runTimeoutSecs });
+        if (!runName) return client.actor(actorId).call(input, { ...rest, runTimeoutSecs });
 
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
         const startOptions = { ...otherOptions, runTimeoutSecs, timeoutSecs, signal };
         const { run, resumed } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
-            { type: 'actor', id: actorId, input, contentType: rest.contentType, options: rest },
+            { type: 'actor', id: actorId, input },
             abortWithParent,
             async () => client.actor(actorId).start(input, startOptions),
         );
@@ -882,18 +862,18 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async start(actorId: string, input?: ActorInput, options: StartOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
+        const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
+        if (abortWithParent && !runName) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (runName === undefined) return client.actor(actorId).start(input, { ...rest, runTimeoutSecs });
+        if (!runName) return client.actor(actorId).start(input, { ...rest, runTimeoutSecs });
 
         const startOptions = { ...rest, runTimeoutSecs };
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
-            { type: 'actor', id: actorId, input, contentType: rest.contentType, options: rest },
+            { type: 'actor', id: actorId, input },
             abortWithParent,
             async () => client.actor(actorId).start(input, startOptions),
         );
@@ -982,19 +962,19 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async callTask(taskId: string, input?: Dictionary, options: CallTaskOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
+        const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
+        if (abortWithParent && !runName) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (runName === undefined) return client.task(taskId).call(input, { ...rest, runTimeoutSecs });
+        if (!runName) return client.task(taskId).call(input, { ...rest, runTimeoutSecs });
 
         const { waitSecs, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
         const startOptions = { ...otherOptions, runTimeoutSecs, timeoutSecs, signal };
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
-            { type: 'task', id: taskId, input, options: rest },
+            { type: 'task', id: taskId, input },
             abortWithParent,
             async () => client.task(taskId).start(input, startOptions),
         );
@@ -1004,18 +984,18 @@ export class Actor<Data extends Dictionary = Dictionary> {
     }
 
     /**
-     * Returns a client for each child run started with the `runName` option, in the order they were recorded,
-     * including the runs recorded before a migration or resurrection of this run.
+     * Clients for the child runs started with the `runName` option, keyed by that name, including the runs started
+     * before a migration or resurrection of this run.
      *
      * ```js
-     * const childRuns = await Actor.childRuns();
-     * await childRuns.find((c) => c.runName === 'my-child')?.waitForFinish();
+     * await Actor.childRuns['my-child'].waitForFinish();
      * ```
      *
      * A run started with a custom `token` uses that token, except for a run started before a migration or
-     * resurrection, which uses the default client.
+     * resurrection, which uses the default client. The tracked runs are stored in the default key-value store under the
+     * `APIFY_ACTOR_CHILD_RUNS` key.
      */
-    async childRuns(): Promise<ChildRunClient[]> {
+    get childRuns(): Record<string, RunClient> {
         this.ensureActorInit('childRuns');
         return this.#childRunTracker.getRunClients(this.apifyClient);
     }
@@ -1045,18 +1025,18 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async startTask(taskId: string, input?: Dictionary, options: StartTaskOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
+        const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
+        if (abortWithParent && !runName) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (runName === undefined) return client.task(taskId).start(input, { ...rest, runTimeoutSecs });
+        if (!runName) return client.task(taskId).start(input, { ...rest, runTimeoutSecs });
 
         const startOptions = { ...rest, runTimeoutSecs };
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
-            { type: 'task', id: taskId, input, options: rest },
+            { type: 'task', id: taskId, input },
             abortWithParent,
             async () => client.task(taskId).start(input, startOptions),
         );
@@ -2147,19 +2127,19 @@ export class Actor<Data extends Dictionary = Dictionary> {
     }
 
     /**
-     * Returns a client for each child run started with the `runName` option, in the order they were recorded,
-     * including the runs recorded before a migration or resurrection of this run.
+     * Clients for the child runs started with the `runName` option, keyed by that name, including the runs started
+     * before a migration or resurrection of this run.
      *
      * ```js
-     * const childRuns = await Actor.childRuns();
-     * await childRuns.find((c) => c.runName === 'my-child')?.waitForFinish();
+     * await Actor.childRuns['my-child'].waitForFinish();
      * ```
      *
      * A run started with a custom `token` uses that token, except for a run started before a migration or
-     * resurrection, which uses the default client.
+     * resurrection, which uses the default client. The tracked runs are stored in the default key-value store under the
+     * `APIFY_ACTOR_CHILD_RUNS` key.
      */
-    static async childRuns(): Promise<ChildRunClient[]> {
-        return Actor.getDefaultInstance().childRuns();
+    static get childRuns(): Record<string, RunClient> {
+        return Actor.getDefaultInstance().childRuns;
     }
 
     /**
