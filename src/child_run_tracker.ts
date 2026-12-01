@@ -119,12 +119,17 @@ const ABORTED_STATUSES = ['ABORTING', 'ABORTED'];
  */
 export const ABORT_WITH_PARENT_TIMEOUT_MILLIS = 10_000;
 
+/** Number of recorded runs above which a warning about the size of the registry is logged, once per process. */
+export const EXCESSIVE_CHILD_RUNS_THRESHOLD = 50;
+
 /** How long `waitForStartsInFlight()` waits for the starts in flight to be recorded. */
 export const STARTS_IN_FLIGHT_TIMEOUT_MILLIS = 10_000;
 
 export class ChildRunTracker {
     /** Turned off by `trackChildRuns: false`, after which the registry is neither read nor written. */
     private enabled = true;
+    private warnOnExcessiveRuns = true;
+    private warnedExcessiveRuns = false;
     private registry: ChildRunRegistry = { runs: {} };
     private loading?: Promise<void>;
     /** Client each run was last started or returned with in this process, so a custom `token` is kept. */
@@ -336,6 +341,25 @@ export class ChildRunTracker {
         this.enabled = false;
     }
 
+    /**
+     * Mutes the warning about too many recorded runs, before the registry is loaded.
+     */
+    muteExcessiveRunWarning() {
+        this.warnOnExcessiveRuns = false;
+    }
+
+    private warnIfExcessive() {
+        const count = Object.keys(this.registry.runs).length;
+        if (!this.warnOnExcessiveRuns || this.warnedExcessiveRuns || count <= EXCESSIVE_CHILD_RUNS_THRESHOLD) return;
+
+        this.warnedExcessiveRuns = true;
+        log.warning(
+            `Too many child runs (${count}). Tracking them can cause performance issues and excessive key-value store ` +
+                'usage. Turn child run tracking off with `trackChildRuns: false`, or mute this warning with ' +
+                '`disableExcessiveChildRunWarning: true`.',
+        );
+    }
+
     private assertEnabled(feature: string) {
         if (!this.enabled) {
             throw new Error(
@@ -364,6 +388,7 @@ export class ChildRunTracker {
         if (isDeepStrictEqual(this.registry.runs[key], record)) return;
 
         this.registry.runs[key] = record;
+        this.warnIfExcessive();
         await this.persist();
     }
 
@@ -395,6 +420,7 @@ export class ChildRunTracker {
                     );
                 }
                 this.registry = parsed.data;
+                this.warnIfExcessive();
             })
             .catch((error) => {
                 this.loading = undefined;

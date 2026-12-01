@@ -10,7 +10,11 @@ import type { MockInstance } from 'vitest';
 import { ACTOR_ENV_VARS, ACTOR_EVENT_NAMES, APIFY_ENV_VARS } from '@apify/consts';
 import log from '@apify/log';
 
-import { ABORT_WITH_PARENT_TIMEOUT_MILLIS, STARTS_IN_FLIGHT_TIMEOUT_MILLIS } from '../../src/child_run_tracker.js';
+import {
+    ABORT_WITH_PARENT_TIMEOUT_MILLIS,
+    EXCESSIVE_CHILD_RUNS_THRESHOLD,
+    STARTS_IN_FLIGHT_TIMEOUT_MILLIS,
+} from '../../src/child_run_tracker.js';
 import { createIsolatedActor } from '../createIsolatedActor.js';
 
 // Skips the delays between the lookups of a tracked run that the API reports as missing.
@@ -419,6 +423,61 @@ describe('child run tracking with `runName`', () => {
 
         expect(taskStartSpy).toBeCalledWith(input, expect.objectContaining({ signal, timeoutSecs: 30 }));
         expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
+    });
+
+    describe('excessive child run warning', () => {
+        const storeRuns = async (count: number) =>
+            (await newActor().openKeyValueStore()).setValue('SDK_CHILD_RUNS', {
+                runs: Object.fromEntries(
+                    Array.from({ length: count }, (_, i) => [
+                        `run:${i}`,
+                        { runId: `${i}`, status: 'SUCCEEDED', abortWithParent: false },
+                    ]),
+                ),
+            });
+        const excessiveWarnings = (warningSpy: MockInstance) =>
+            warningSpy.mock.calls.filter(([message]) => String(message).startsWith('Too many child runs'));
+
+        test('is logged once, when the registry first holds more runs than the threshold', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            await storeRuns(EXCESSIVE_CHILD_RUNS_THRESHOLD);
+            const { actor } = createIsolatedActor({ storageClient: storage });
+            await actor.init({ gracefulShutdown: false });
+            expect(excessiveWarnings(warningSpy)).toEqual([]);
+
+            startSpy.mockResolvedValueOnce({ ...startedRun, id: 'first' });
+            await actor.start(actId, input);
+            startSpy.mockResolvedValueOnce({ ...startedRun, id: 'second' });
+            await actor.start(actId, input);
+
+            expect(excessiveWarnings(warningSpy)).toEqual([
+                [
+                    expect.stringMatching(
+                        /^Too many child runs \(51\).*trackChildRuns: false.*disableExcessiveChildRunWarning/,
+                    ),
+                ],
+            ]);
+        });
+
+        test('is logged when the registry already holds more runs than the threshold', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            await storeRuns(EXCESSIVE_CHILD_RUNS_THRESHOLD + 1);
+
+            await createIsolatedActor({ storageClient: storage }).actor.init({ gracefulShutdown: false });
+
+            expect(excessiveWarnings(warningSpy)).toHaveLength(1);
+        });
+
+        test('is muted by `disableExcessiveChildRunWarning`', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            await storeRuns(EXCESSIVE_CHILD_RUNS_THRESHOLD + 1);
+            const { actor } = createIsolatedActor({ storageClient: storage });
+
+            await actor.init({ gracefulShutdown: false, disableExcessiveChildRunWarning: true });
+            await actor.start(actId, input);
+
+            expect(excessiveWarnings(warningSpy)).toEqual([]);
+        });
     });
 
     describe('trackChildRuns: false', () => {

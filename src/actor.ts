@@ -125,6 +125,11 @@ export interface InitOptions {
      * @default true
      */
     trackChildRuns?: boolean;
+    /**
+     * Whether to mute the warning logged once this run records more than 50 child runs.
+     * @default false
+     */
+    disableExcessiveChildRunWarning?: boolean;
 }
 
 /**
@@ -637,6 +642,10 @@ export class Actor<Data extends Dictionary = Dictionary> {
             onlyPurgeOnce: true,
         });
         log.debug(`Default storages purged`);
+
+        if (options.disableExcessiveChildRunWarning) {
+            this.#childRunTracker.muteExcessiveRunWarning();
+        }
 
         if (options.trackChildRuns === false) {
             this.#childRunTracker.disable();
