@@ -993,7 +993,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
      *
      * A run started with a custom `token` uses that token, except for a run started before a migration or
      * resurrection, which uses the default client. The tracked runs are stored in the default key-value store under the
-     * `APIFY_ACTOR_CHILD_RUNS` key.
+     * `SDK_CHILD_RUNS` key.
      */
     get childRuns(): Record<string, RunClient> {
         this.ensureActorInit('childRuns');
@@ -2136,7 +2136,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
      *
      * A run started with a custom `token` uses that token, except for a run started before a migration or
      * resurrection, which uses the default client. The tracked runs are stored in the default key-value store under the
-     * `APIFY_ACTOR_CHILD_RUNS` key.
+     * `SDK_CHILD_RUNS` key.
      */
     static get childRuns(): Record<string, RunClient> {
         return Actor.getDefaultInstance().childRuns;

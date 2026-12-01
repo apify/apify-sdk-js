@@ -10,7 +10,6 @@ import type { MockInstance } from 'vitest';
 import { ACTOR_EVENT_NAMES } from '@apify/consts';
 import log from '@apify/log';
 
-import type { TrackedChildRun } from '../../src/child_run_tracker.js';
 import { ABORT_WITH_PARENT_TIMEOUT_MILLIS } from '../../src/child_run_tracker.js';
 import { createIsolatedActor } from '../createIsolatedActor.js';
 
@@ -37,6 +36,7 @@ const globalOptions = {
 describe('child run tracking with `runName`', () => {
     const { input, actId, taskId } = globalOptions;
     const runName = 'child';
+    const key = `name:${runName}`;
     const startedRun = { id: 'child-run', status: 'RUNNING' } as ActorRun;
     const finishedRun = { ...startedRun, status: 'SUCCEEDED' } as ActorRun;
     const stored = { runId: startedRun.id, status: 'RUNNING', checksum: expect.any(String), abortWithParent: false };
@@ -48,8 +48,8 @@ describe('child run tracking with `runName`', () => {
     let waitForFinishSpy: MockInstance;
     let getStreamedLogSpy: MockInstance;
 
-    const getChildRunLedger = async (actor: Actor) =>
-        (await actor.openKeyValueStore()).getValue<Record<string, TrackedChildRun>>('APIFY_ACTOR_CHILD_RUNS');
+    const getRegistry = async (actor: Actor) =>
+        (await actor.openKeyValueStore()).getValue<{ runs: Record<string, any> }>('SDK_CHILD_RUNS');
     const newActor = () => createIsolatedActor({ storageClient: storage }).actor;
 
     beforeEach(() => {
@@ -67,7 +67,7 @@ describe('child run tracking with `runName`', () => {
         await actor.start(actId, input);
 
         expect(startSpy).toBeCalledTimes(1);
-        expect(await getChildRunLedger(actor)).toBeNull();
+        expect(await getRegistry(actor)).toBeNull();
     });
 
     test('start() starts a new run and tracks it', async () => {
@@ -77,7 +77,7 @@ describe('child run tracking with `runName`', () => {
 
         expect(run).toEqual(startedRun);
         expect(startSpy).toBeCalledTimes(1);
-        expect(await getChildRunLedger(actor)).toEqual({ [runName]: stored });
+        expect(await getRegistry(actor)).toEqual({ runs: { [key]: stored } });
     });
 
     test.each(['READY', 'RUNNING', 'SUCCEEDED', 'FAILED', 'ABORTING', 'ABORTED', 'TIMING-OUT', 'TIMED-OUT'] as const)(
@@ -93,7 +93,7 @@ describe('child run tracking with `runName`', () => {
             expect(startSpy).not.toBeCalled();
             expect(run).toEqual({ ...startedRun, status });
             expect(getSpy).toBeCalledTimes(1);
-            expect(await getChildRunLedger(actor)).toEqual({ [runName]: { ...stored, status } });
+            expect(await getRegistry(actor)).toEqual({ runs: { [key]: { ...stored, status } } });
         },
     );
 
@@ -111,7 +111,7 @@ describe('child run tracking with `runName`', () => {
         expect(getSpy).toBeCalledTimes(13);
         expect(sleep).toBeCalledWith(250);
         expect(warningSpy).toBeCalledWith(expect.stringContaining('no longer exists'), { runId: startedRun.id });
-        expect(await getChildRunLedger(actor)).toEqual({ [runName]: { ...stored, runId: 'replacement-run' } });
+        expect(await getRegistry(actor)).toEqual({ runs: { [key]: { ...stored, runId: 'replacement-run' } } });
     });
 
     test('start() looks a missing tracked run up again, as it may not have reached every API replica yet', async () => {
@@ -164,10 +164,23 @@ describe('child run tracking with `runName`', () => {
         expect(actor.childRuns[runName].id).toBe(startedRun.id);
     });
 
-    test('init() throws when the stored child runs are malformed', async () => {
-        await (await newActor().openKeyValueStore()).setValue('APIFY_ACTOR_CHILD_RUNS', { [runName]: { runId: 42 } });
+    test('init() throws when the stored child run registry is malformed', async () => {
+        await (await newActor().openKeyValueStore()).setValue('SDK_CHILD_RUNS', { runs: { [key]: { runId: 42 } } });
 
-        await expect(newActor().init()).rejects.toThrow(/APIFY_ACTOR_CHILD_RUNS.*malformed/);
+        await expect(newActor().init()).rejects.toThrow(/SDK_CHILD_RUNS.*malformed/);
+    });
+
+    test('the registry keeps the records and members it does not know', async () => {
+        const unknown = {
+            runs: { 'other:x': { runId: 'other-run', status: 'RUNNING', abortWithParent: false, extra: 1 } },
+            version: 2,
+        };
+        await (await newActor().openKeyValueStore()).setValue('SDK_CHILD_RUNS', unknown);
+
+        const actor = newActor();
+        await actor.start(actId, input, { runName });
+
+        expect(await getRegistry(actor)).toEqual({ ...unknown, runs: { ...unknown.runs, [key]: stored } });
     });
 
     test('childRuns uses the token a run was started with in this process', async () => {
@@ -268,7 +281,7 @@ describe('child run tracking with `runName`', () => {
         expect(run).toEqual(finishedRun);
         expect(startSpy).not.toBeCalled();
         expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, fromStart: false });
-        expect((await getChildRunLedger(actor))![runName].status).toBe('SUCCEEDED');
+        expect((await getRegistry(actor))!.runs[key].status).toBe('SUCCEEDED');
     });
 
     test('call() stops the log stream when waiting for the run fails', async () => {
@@ -300,7 +313,7 @@ describe('child run tracking with `runName`', () => {
 
         expect(run).toEqual(startedRun);
         expect(taskStartSpy).not.toBeCalled();
-        expect(await getChildRunLedger(actor)).toEqual({ [runName]: stored });
+        expect(await getRegistry(actor)).toEqual({ runs: { [key]: stored } });
     });
 
     test('callTask() deduplicates the tracked run instead of starting a new one', async () => {
@@ -314,7 +327,7 @@ describe('child run tracking with `runName`', () => {
         expect(run).toEqual(finishedRun);
         expect(taskStartSpy).not.toBeCalled();
         expect(waitForFinishSpy).toHaveBeenLastCalledWith({ waitSecs: 5, timeoutSecs: 'noTimeout' });
-        expect((await getChildRunLedger(actor))![runName].status).toBe('SUCCEEDED');
+        expect((await getRegistry(actor))!.runs[key].status).toBe('SUCCEEDED');
     });
 
     test('callTask() with a run name forwards the signal and request timeout like `TaskClient.call`', async () => {
@@ -371,8 +384,8 @@ describe('child run tracking with `runName`', () => {
             expect(abortSpy).toBeCalledTimes(1);
             expect(abortSpy).toBeCalledWith({ gracefully: true });
             expect(abortedRunIds()).toEqual(['with']);
-            const ledger = await getChildRunLedger(actor);
-            expect([ledger!.with.abortWithParent, ledger!.without.abortWithParent]).toEqual([true, false]);
+            const { runs } = (await getRegistry(actor))!;
+            expect([runs['name:with'].abortWithParent, runs['name:without'].abortWithParent]).toEqual([true, false]);
         });
 
         test('the latest call under a run name sets `abortWithParent`', async () => {
@@ -393,6 +406,19 @@ describe('child run tracking with `runName`', () => {
             await abortParent(events);
 
             expect(abortedRunIds()).toEqual([startedRun.id]);
+        });
+
+        test('aborting the parent aborts a recorded run of a kind this SDK does not know', async () => {
+            await (
+                await newActor().openKeyValueStore()
+            ).setValue('SDK_CHILD_RUNS', {
+                runs: { 'other:x': { runId: 'other-run', status: 'RUNNING', abortWithParent: true } },
+            });
+
+            const { events } = await newInitializedActor();
+            await abortParent(events);
+
+            expect(abortedRunIds()).toEqual(['other-run']);
         });
 
         test('aborting the parent uses the token a child run was started with in this process', async () => {
@@ -448,9 +474,7 @@ describe('child run tracking with `runName`', () => {
 
             expect(abortedRunIds().sort()).toEqual(['broken', 'gone', 'healthy']);
             expect(exceptionSpy).toBeCalledTimes(1);
-            expect(exceptionSpy).toBeCalledWith(expect.any(Error), 'Failed to abort child run "broken"', {
-                runId: 'broken',
-            });
+            expect(exceptionSpy).toBeCalledWith(expect.any(Error), 'Failed to abort child run', { runId: 'broken' });
         });
 
         test('once the parent is aborting, a call with `abortWithParent` throws instead of starting or returning a run', async () => {
