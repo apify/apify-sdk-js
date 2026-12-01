@@ -134,6 +134,19 @@ describe('ProxyConfiguration', () => {
         expect(await new ProxyConfiguration(basicOpts).newProxyInfo(proxyInfo)).toBe(proxyInfo);
     });
 
+    test('newProxyInfo() restores the password of a persisted custom proxy info from proxyUrls', async () => {
+        const proxyConfiguration = new ProxyConfiguration({ proxyUrls: ['http://user:pass@proxy.com:1111'] });
+        const persisted = {
+            url: 'http://user@proxy.com:1111/',
+            username: 'user',
+            password: '',
+            hostname: 'proxy.com',
+            port: '1111',
+        };
+
+        expect((await proxyConfiguration.newProxyInfo(persisted))?.url).toBe('http://user:pass@proxy.com:1111');
+    });
+
     test('newProxyInfo() returns a passed proxy info with groups but no proxy session unchanged', async () => {
         const proxyInfo = {
             url: 'http://user:pass@proxy.com:1111',

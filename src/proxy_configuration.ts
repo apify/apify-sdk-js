@@ -319,7 +319,8 @@ export class ProxyConfiguration extends CoreProxyConfiguration {
      *
      * A passed `proxyInfo` (e.g. one restored with a persisted session) is returned unchanged, unless it is an
      * Apify Proxy one. Its endpoint is specific to the host, so it is moved to the current endpoint, keeping the
-     * username and with it the proxy session.
+     * username and with it the proxy session. A custom one persisted without its password is handed to the base
+     * class, which looks the password up in `proxyUrls`.
      */
     override async newProxyInfo(proxyInfo?: ProxyInfo): Promise<ProxyInfo | undefined> {
         // Only Apify Proxy infos carry `groups` and a proxy session in the username.
@@ -327,7 +328,7 @@ export class ProxyConfiguration extends CoreProxyConfiguration {
             proxyInfo &&
             !(this.#usesApifyProxy && 'groups' in proxyInfo && SESSION_USERNAME_REGEX.test(proxyInfo.username ?? ''))
         ) {
-            return proxyInfo;
+            return super.newProxyInfo(proxyInfo);
         }
 
         const url = proxyInfo?.username ? this.composeUrl(proxyInfo.username) : await this.newUrl();
