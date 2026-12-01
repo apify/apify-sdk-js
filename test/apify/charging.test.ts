@@ -1255,9 +1255,7 @@ describe('ChargingManager', () => {
             expect(chargingManager.calculateMaxEventChargeCountWithinLimit('search')).toBe(987);
         });
 
-        // Needs a Crawlee release with apify/crawlee#4431, where the persisted state bypasses the request's storage
-        // transaction. Flip to `test` with the dependency bump.
-        test.fails('are written when a reboot from inside a storage transaction persists them', async () => {
+        test('are written when a reboot from inside a storage transaction persists them', async () => {
             setUpPlatformEnv({ maxTotalChargeUsd: '10', pricingInfo, chargedEventCounts: { search: 1, scrape: 2 } });
             await initIsolatedDefaultActor({ storage: new MemoryStorageBackend() });
             mockRunApi();
