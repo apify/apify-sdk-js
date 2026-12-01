@@ -130,6 +130,16 @@ export interface InitOptions {
      * @default false
      */
     disableExcessiveChildRunWarning?: boolean;
+    /**
+     * Maximum number of child runs that can be active (`READY`, `RUNNING`, `ABORTING` or `TIMING-OUT`) at once. A call
+     * of `Actor.start()`, `Actor.call()`, `Actor.startTask()` or `Actor.callTask()` that would start one more waits
+     * until another one finishes, and throws instead once this run is being aborted. A call that returns the run
+     * recorded under its `runName` does not wait.
+     *
+     * The limit is meant to be static, so pass the same value in every process of this run. It cannot be combined with
+     * `trackChildRuns: false`.
+     */
+    maxConcurrentChildRuns?: number;
 }
 
 /**
@@ -642,6 +652,19 @@ export class Actor<Data extends Dictionary = Dictionary> {
             onlyPurgeOnce: true,
         });
         log.debug(`Default storages purged`);
+
+        if (options.maxConcurrentChildRuns != null) {
+            const { maxConcurrentChildRuns } = options;
+            if (options.trackChildRuns === false) {
+                throw new Error(
+                    '`maxConcurrentChildRuns` requires child run tracking, which is turned off with `trackChildRuns: false`.',
+                );
+            }
+            if (!Number.isInteger(maxConcurrentChildRuns) || maxConcurrentChildRuns < 1) {
+                throw new Error('`maxConcurrentChildRuns` must be a positive integer.');
+            }
+            this.#childRunTracker.setConcurrencyLimit(maxConcurrentChildRuns, this.apifyClient);
+        }
 
         if (options.disableExcessiveChildRunWarning) {
             this.#childRunTracker.muteExcessiveRunWarning();

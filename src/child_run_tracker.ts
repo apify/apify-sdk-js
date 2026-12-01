@@ -122,6 +122,12 @@ export const ABORT_WITH_PARENT_TIMEOUT_MILLIS = 10_000;
 /** Number of recorded runs above which a warning about the size of the registry is logged, once per process. */
 export const EXCESSIVE_CHILD_RUNS_THRESHOLD = 50;
 
+/** How old a recorded active status can be before the concurrency limit fetches the run again. */
+const STATUS_MAX_AGE_MILLIS = 10_000;
+
+/** How often a call waiting for a concurrency slot counts the active runs again. */
+const CONCURRENCY_POLL_INTERVAL_MILLIS = 1_000;
+
 /** How long `waitForStartsInFlight()` waits for the starts in flight to be recorded. */
 export const STARTS_IN_FLIGHT_TIMEOUT_MILLIS = 10_000;
 
@@ -140,6 +146,13 @@ export class ChildRunTracker {
     private aborting?: Promise<void>;
     /** Starts of runs that are not recorded yet, which the abort, `reboot()` and `metamorph()` wait for. */
     private startsInFlight = new Set<Promise<ActorRun>>();
+    private concurrencyLimit?: { maxRuns: number; client: ApifyClient };
+    /** When the status of each record was last returned by the API, in this process. */
+    private observedAt = new Map<string, number>();
+    /** Admits the calls waiting for a concurrency slot one at a time, in the order in which they arrived. */
+    private admission: Promise<void> = Promise.resolve();
+    /** Starts admitted by the concurrency limit whose runs are not recorded yet. */
+    private admittedStarts = 0;
 
     /**
      * Returns the child run recorded under `runName` in whatever status it is in. Starts a new one using `start` and
@@ -198,20 +211,25 @@ export class ChildRunTracker {
                 });
             }
 
-            const run = await this.trackStart(
-                (async () => {
-                    const started = await start();
-                    await this.record(key, {
-                        runId: started.id,
-                        status: started.status,
-                        abortWithParent: abortWithParent ?? false,
-                        checksum,
-                    });
-                    this.clients.set(key, client);
-                    return started;
-                })(),
-            );
-            return { run, resumed: false };
+            const releaseSlot = await this.acquireSlot();
+            try {
+                const run = await this.trackStart(
+                    (async () => {
+                        const started = await start();
+                        await this.record(key, {
+                            runId: started.id,
+                            status: started.status,
+                            abortWithParent: abortWithParent ?? false,
+                            checksum,
+                        });
+                        this.clients.set(key, client);
+                        return started;
+                    })(),
+                );
+                return { run, resumed: false };
+            } finally {
+                releaseSlot();
+            }
         });
     }
 
@@ -223,20 +241,27 @@ export class ChildRunTracker {
         if (!this.enabled) return start();
 
         await this.load();
+        const releaseSlot = await this.acquireSlot();
 
-        if (abortWithParent && this.aborting) {
-            throw new Error('A child run with `abortWithParent` was not started, because this run is being aborted.');
+        try {
+            if (abortWithParent && this.aborting) {
+                throw new Error(
+                    'A child run with `abortWithParent` was not started, because this run is being aborted.',
+                );
+            }
+
+            return await this.trackStart(
+                (async () => {
+                    const run = await start();
+                    const key = RUN_KEY_PREFIX + run.id;
+                    await this.record(key, { runId: run.id, status: run.status, abortWithParent });
+                    this.clients.set(key, client);
+                    return run;
+                })(),
+            );
+        } finally {
+            releaseSlot();
         }
-
-        return this.trackStart(
-            (async () => {
-                const run = await start();
-                const key = RUN_KEY_PREFIX + run.id;
-                await this.record(key, { runId: run.id, status: run.status, abortWithParent });
-                this.clients.set(key, client);
-                return run;
-            })(),
-        );
     }
 
     /**
@@ -342,6 +367,61 @@ export class ChildRunTracker {
     }
 
     /**
+     * Limits the number of active child runs to `maxRuns`. The statuses of the recorded runs are fetched with `client`,
+     * unless the run was started or returned with another one in this process.
+     */
+    setConcurrencyLimit(maxRuns: number, client: ApifyClient) {
+        this.concurrencyLimit = { maxRuns, client };
+    }
+
+    /**
+     * Waits until one more run can start under the concurrency limit, and returns a function that frees the slot once
+     * the run is recorded or its start failed. Throws instead of waiting once this run is being aborted.
+     */
+    private async acquireSlot(): Promise<() => void> {
+        const limit = this.concurrencyLimit;
+        if (!limit) return () => {};
+
+        const admitted = this.admission.then(async () => {
+            while ((await this.countActiveRuns(limit.client)) + this.admittedStarts >= limit.maxRuns) {
+                if (this.aborting) {
+                    throw new Error('The child run was not started, because this run is being aborted.');
+                }
+                await new Promise((resolve) => {
+                    setTimeout(resolve, CONCURRENCY_POLL_INTERVAL_MILLIS);
+                });
+            }
+            this.admittedStarts++;
+        });
+        this.admission = admitted.catch(() => {});
+        await admitted;
+
+        return () => {
+            this.admittedStarts--;
+        };
+    }
+
+    /**
+     * Counts the recorded runs with an active status. A status older than {@link STATUS_MAX_AGE_MILLIS}, or recorded
+     * by an earlier process, is fetched from the API first.
+     */
+    private async countActiveRuns(defaultClient: ApifyClient) {
+        const active = await Promise.all(
+            Object.entries(this.registry.runs).map(async ([key, recorded]) => {
+                if (!ACTIVE_STATUSES.includes(recorded.status)) return false;
+                if (Date.now() - (this.observedAt.get(key) ?? -Infinity) <= STATUS_MAX_AGE_MILLIS) return true;
+
+                const run = await (this.clients.get(key) ?? defaultClient).run(recorded.runId).get();
+                if (!run) return false;
+
+                await this.record(key, { ...recorded, status: run.status });
+                return ACTIVE_STATUSES.includes(run.status);
+            }),
+        );
+        return active.filter(Boolean).length;
+    }
+
+    /**
      * Mutes the warning about too many recorded runs, before the registry is loaded.
      */
     muteExcessiveRunWarning() {
@@ -384,7 +464,11 @@ export class ChildRunTracker {
         return this.locks.get(key)!;
     }
 
+    /**
+     * Records `record` under `key`. Its status must be one just returned by the API.
+     */
     private async record(key: string, record: ChildRunRecord) {
+        this.observedAt.set(key, Date.now());
         if (isDeepStrictEqual(this.registry.runs[key], record)) return;
 
         this.registry.runs[key] = record;

@@ -6,6 +6,7 @@ import type { Actor, PlatformEventManager } from 'apify';
 import type { Run as ActorRun } from 'apify-client';
 import { ActorClient, NotFoundError, RunClient, TaskClient } from 'apify-client';
 import type { MockInstance } from 'vitest';
+import { onTestFinished } from 'vitest';
 
 import { ACTOR_ENV_VARS, ACTOR_EVENT_NAMES, APIFY_ENV_VARS } from '@apify/consts';
 import log from '@apify/log';
@@ -423,6 +424,133 @@ describe('child run tracking with `runName`', () => {
 
         expect(taskStartSpy).toBeCalledWith(input, expect.objectContaining({ signal, timeoutSecs: 30 }));
         expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
+    });
+
+    describe('maxConcurrentChildRuns', () => {
+        const newLimitedActor = async (maxConcurrentChildRuns: number) => {
+            const { actor, events } = createIsolatedActor({ storageClient: storage });
+            await actor.init({ gracefulShutdown: false, maxConcurrentChildRuns });
+            vitest.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+            onTestFinished(() => {
+                vitest.useRealTimers();
+            });
+            return { actor, events };
+        };
+        const startRuns = (...ids: string[]) => {
+            for (const id of ids) startSpy.mockResolvedValueOnce({ ...startedRun, id });
+        };
+        const finish = (...ids: string[]) =>
+            getSpy.mockImplementation(async function (this: RunClient) {
+                return { ...startedRun, id: this.id, status: ids.includes(this.id!) ? 'SUCCEEDED' : 'RUNNING' };
+            });
+
+        test.each([0, -1, 1.5])('init() throws for %s', async (maxConcurrentChildRuns) => {
+            await expect(newActor().init({ maxConcurrentChildRuns })).rejects.toThrow(/positive integer/);
+        });
+
+        test('init() throws with `trackChildRuns: false`', async () => {
+            await expect(newActor().init({ maxConcurrentChildRuns: 1, trackChildRuns: false })).rejects.toThrow(
+                /requires child run tracking/,
+            );
+        });
+
+        test('a start waits until an active child run finishes', async () => {
+            const { actor } = await newLimitedActor(1);
+            startRuns('a', 'b');
+            finish();
+            await actor.start(actId, input);
+
+            const second = actor.start(actId, input);
+            await vitest.advanceTimersByTimeAsync(5_000);
+            expect(startSpy).toBeCalledTimes(1);
+            // The recorded status of `a` is fetched again once it is older than 10 seconds.
+            expect(getSpy).not.toBeCalled();
+
+            finish('a');
+            await vitest.advanceTimersByTimeAsync(6_000);
+            expect((await second).id).toBe('b');
+            expect(getSpy).toBeCalled();
+        });
+
+        test('a start in flight counts against the limit', async () => {
+            const { actor } = await newLimitedActor(1);
+            let finishStart!: () => void;
+            startSpy.mockImplementationOnce(
+                async () =>
+                    new Promise((resolve) => {
+                        finishStart = () => resolve({ ...startedRun, id: 'a' });
+                    }),
+            );
+            startRuns('b');
+            finish();
+
+            const first = actor.start(actId, input);
+            const second = actor.start(actId, input);
+            await vitest.advanceTimersByTimeAsync(1_000);
+            expect(startSpy).toBeCalledTimes(1);
+
+            finishStart();
+            await first;
+            finish('a');
+            await vitest.advanceTimersByTimeAsync(11_000);
+            expect((await second).id).toBe('b');
+        });
+
+        test('waiting starts are admitted in the order in which they arrived', async () => {
+            const { actor } = await newLimitedActor(1);
+            startRuns('a', 'b', 'c');
+            finish();
+            await actor.start(actId, input);
+
+            const order: string[] = [];
+            const second = actor.start(actId, input).then(({ id }) => order.push(id));
+            const third = actor.start(actId, input).then(({ id }) => order.push(id));
+            finish('a');
+            await vitest.advanceTimersByTimeAsync(11_000);
+            finish('a', 'b');
+            await vitest.advanceTimersByTimeAsync(11_000);
+            await Promise.all([second, third]);
+
+            expect(order).toEqual(['b', 'c']);
+        });
+
+        test('the statuses recorded by an earlier process are fetched before they are counted', async () => {
+            await (
+                await newActor().openKeyValueStore()
+            ).setValue('SDK_CHILD_RUNS', {
+                runs: { 'run:a': { runId: 'a', status: 'RUNNING', abortWithParent: false } },
+            });
+            const { actor } = await newLimitedActor(1);
+            startRuns('b');
+            finish('a');
+
+            expect((await actor.start(actId, input)).id).toBe('b');
+            expect((await getRegistry(actor))!.runs['run:a'].status).toBe('SUCCEEDED');
+        });
+
+        test('a call that returns the run recorded under its run name does not wait', async () => {
+            const { actor } = await newLimitedActor(1);
+            finish();
+            await actor.start(actId, input, { runName });
+
+            await actor.start(actId, input, { runName });
+
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('a waiting start throws once the parent is being aborted', async () => {
+            const { actor, events } = await newLimitedActor(1);
+            startRuns('a');
+            finish();
+            await actor.start(actId, input);
+
+            const second = actor.start(actId, input);
+            const rejected = expect(second).rejects.toThrow(/being aborted/);
+            events.emit(ACTOR_EVENT_NAMES.ABORTING);
+            await vitest.advanceTimersByTimeAsync(1_000);
+            await rejected;
+            expect(startSpy).toBeCalledTimes(1);
+        });
     });
 
     describe('excessive child run warning', () => {
