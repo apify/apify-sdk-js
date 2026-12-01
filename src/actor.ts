@@ -122,7 +122,7 @@ export interface InitOptions {
      * `Actor.callTask()` in the default key-value store. `Actor.childRuns()`, `abortWithParent` and
      * `maxConcurrentChildRuns` need it.
      *
-     * The whole record is rewritten on every change, so a run that starts many child runs may want to turn it off.
+     * Tracking costs resources, so it may be worth turning off for a run that starts many child runs.
      * @default true
      */
     trackChildRuns?: boolean;
