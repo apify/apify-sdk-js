@@ -46,6 +46,19 @@ describe('child run tracking', () => {
     const startRuns = (...ids: string[]) => {
         for (const id of ids) startSpy.mockResolvedValueOnce({ ...startedRun, id });
     };
+    /** Makes the next `ActorClient.start()` hang until `finishStart()` is called. */
+    const holdStart = (run = startedRun) => {
+        let finishStart!: () => void;
+        const startCalled = new Promise<void>((resolve) => {
+            startSpy.mockImplementationOnce(async () => {
+                resolve();
+                return new Promise((resolveStart) => {
+                    finishStart = () => resolveStart(run);
+                });
+            });
+        });
+        return { startCalled, finishStart: () => finishStart() };
+    };
 
     beforeEach(() => {
         storage = new MemoryStorageBackend();
@@ -191,18 +204,6 @@ describe('child run tracking', () => {
             await events.waitForAllListenersToComplete();
         };
         const abortedRunIds = () => (abortSpy.mock.contexts as RunClient[]).map((runClient) => runClient.id);
-        const holdStart = () => {
-            let finishStart!: () => void;
-            const startCalled = new Promise<void>((resolve) => {
-                startSpy.mockImplementationOnce(async () => {
-                    resolve();
-                    return new Promise((resolveStart) => {
-                        finishStart = () => resolveStart(startedRun);
-                    });
-                });
-            });
-            return { startCalled, finishStart: () => finishStart() };
-        };
 
         beforeEach(() => {
             abortSpy = vitest
@@ -385,14 +386,13 @@ describe('child run tracking', () => {
             abortSpy.mockReturnValue(new Promise(() => {}));
 
             vitest.useFakeTimers();
-            try {
-                events.emit(ACTOR_EVENT_NAMES.ABORTING);
-                const completed = events.waitForAllListenersToComplete();
-                await vitest.advanceTimersByTimeAsync(ABORT_WITH_PARENT_TIMEOUT_MILLIS);
-                await completed;
-            } finally {
+            onTestFinished(() => {
                 vitest.useRealTimers();
-            }
+            });
+            events.emit(ACTOR_EVENT_NAMES.ABORTING);
+            const completed = events.waitForAllListenersToComplete();
+            await vitest.advanceTimersByTimeAsync(ABORT_WITH_PARENT_TIMEOUT_MILLIS);
+            await completed;
 
             expect(warningSpy).toBeCalledWith('Aborting the child runs with the parent timed out after 10s');
         });
@@ -430,19 +430,6 @@ describe('child run tracking', () => {
             delete process.env[ACTOR_ENV_VARS.RUN_ID];
         });
 
-        const holdStart = () => {
-            let finishStart!: () => void;
-            const startCalled = new Promise<void>((resolve) => {
-                startSpy.mockImplementationOnce(async () => {
-                    resolve();
-                    return new Promise((resolveStart) => {
-                        finishStart = () => resolveStart(startedRun);
-                    });
-                });
-            });
-            return { startCalled, finishStart: () => finishStart() };
-        };
-
         test('waits for a child run start in flight to be recorded', async () => {
             const actor = newActor();
             const { startCalled, finishStart } = holdStart();
@@ -471,13 +458,12 @@ describe('child run tracking', () => {
             await startCalled;
 
             vitest.useFakeTimers();
-            try {
-                const restarting = restart(actor);
-                await vitest.advanceTimersByTimeAsync(STARTS_IN_FLIGHT_TIMEOUT_MILLIS);
-                await restarting;
-            } finally {
+            onTestFinished(() => {
                 vitest.useRealTimers();
-            }
+            });
+            const restarting = restart(actor);
+            await vitest.advanceTimersByTimeAsync(STARTS_IN_FLIGHT_TIMEOUT_MILLIS);
+            await restarting;
 
             expect(restartSpy).toBeCalledTimes(1);
             expect(warningSpy).toBeCalledWith('Waiting for the child runs being started timed out after 10s');
@@ -600,13 +586,7 @@ describe('child run tracking', () => {
 
         test('a start in flight counts against the limit', async () => {
             const { actor } = await newLimitedActor(1);
-            let finishStart!: () => void;
-            startSpy.mockImplementationOnce(
-                async () =>
-                    new Promise((resolve) => {
-                        finishStart = () => resolve({ ...startedRun, id: 'a' });
-                    }),
-            );
+            const { finishStart } = holdStart({ ...startedRun, id: 'a' });
             startRuns('b');
             finish();
 

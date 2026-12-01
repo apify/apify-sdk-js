@@ -833,7 +833,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
     async call(actorId: string, input?: ActorInput, options: CallOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
         const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
-        const client = this.#childRunClient(token, abortWithParent);
+        const client = token ? this.newClient({ token }) : this.apifyClient;
 
         // Like `ActorClient.call()`, but the run is recorded before it is waited for.
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...startOptions } = rest;
@@ -878,7 +878,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
     async start(actorId: string, input?: ActorInput, options: StartOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
         const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
-        const client = this.#childRunClient(token, abortWithParent);
+        const client = token ? this.newClient({ token }) : this.apifyClient;
 
         return this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
             client.actor(actorId).start(input, { ...rest, runTimeoutSecs }),
@@ -968,7 +968,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
     async callTask(taskId: string, input?: Dictionary, options: CallTaskOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
         const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
-        const client = this.#childRunClient(token, abortWithParent);
+        const client = token ? this.newClient({ token }) : this.apifyClient;
 
         // Like `TaskClient.call()`, but the run is recorded before it is waited for.
         const { waitSecs, timeoutSecs = 'noTimeout', signal, ...startOptions } = rest;
@@ -1026,7 +1026,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
     async startTask(taskId: string, input?: Dictionary, options: StartTaskOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
         const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
-        const client = this.#childRunClient(token, abortWithParent);
+        const client = token ? this.newClient({ token }) : this.apifyClient;
 
         return this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
             client.task(taskId).start(input, { ...rest, runTimeoutSecs }),
@@ -1819,13 +1819,6 @@ export class Actor<Data extends Dictionary = Dictionary> {
             });
 
         return this.#actorPromise;
-    }
-
-    #childRunClient(token: string | undefined, abortWithParent: boolean) {
-        if (token && abortWithParent) {
-            throw new Error('`abortWithParent` cannot be combined with `token`, since the token is not stored.');
-        }
-        return token ? this.newClient({ token }) : this.apifyClient;
     }
 
     /**

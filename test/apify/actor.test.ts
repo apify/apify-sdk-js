@@ -883,6 +883,8 @@ describe('Actor', () => {
             process.env[ACTOR_ENV_VARS.TIMEOUT_AT] = new Date(testStartTime.getTime() + actorTimeout).toISOString();
             process.env[APIFY_ENV_VARS.IS_AT_HOME] = '1';
             vi.setSystemTime(new Date(testStartTime.getTime() + usedTime));
+            vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
+            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(runConfigs.finishedRun);
         });
 
         afterEach(() => {
@@ -901,8 +903,6 @@ describe('Actor', () => {
             const options = { timeout: 'inherit' as const };
 
             const startSpy = vitest.spyOn(Client.prototype, 'start').mockResolvedValue(runConfigs.run);
-            vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
-            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(runConfigs.finishedRun);
             await Actor[methodName](actId, input, options);
             expect(startSpy).toBeCalledWith(
                 input,
@@ -925,8 +925,6 @@ describe('Actor', () => {
             vi.setSystemTime(new Date(testStartTime.getTime() + usedTime + 500));
 
             const startSpy = vitest.spyOn(ActorClient.prototype, 'start').mockResolvedValue(runConfigs.run);
-            vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
-            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(runConfigs.finishedRun);
             await Actor.call(actId, input, { timeout: 'inherit' });
             expect(startSpy).toBeCalledWith(input, {
                 runTimeoutSecs: (actorTimeout - usedTime) / 1000,
@@ -945,8 +943,6 @@ describe('Actor', () => {
                 vi.setSystemTime(new Date(testStartTime.getTime() + actorTimeout + 5000));
 
                 const startSpy = vitest.spyOn(Client.prototype, 'start').mockResolvedValue(runConfigs.run);
-                vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
-                vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(runConfigs.finishedRun);
                 await Actor[methodName](actId, input, { timeout: 'inherit' });
                 expect(startSpy).toBeCalledWith(input, expect.objectContaining({ runTimeoutSecs: 1 }));
             },
@@ -957,6 +953,11 @@ describe('Actor', () => {
     describe('Actor.call()', () => {
         const { contentType, build, actId, input, token } = globalOptions;
 
+        beforeEach(() => {
+            vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
+            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(runConfigs.finishedRun);
+        });
+
         test('works as expected', async () => {
             const memory = 1024;
             const timeout = 60;
@@ -966,8 +967,6 @@ describe('Actor', () => {
 
             const actorSpy = vitest.spyOn(ApifyClient.prototype, 'actor');
             const startSpy = vitest.spyOn(ActorClient.prototype, 'start').mockResolvedValue(runConfigs.run);
-            vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
-            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(runConfigs.finishedRun);
             expect(await Actor.call(actId, input, options)).toEqual(runConfigs.finishedRun);
 
             expect(actorSpy).toBeCalledWith(actId);
@@ -989,8 +988,6 @@ describe('Actor', () => {
             const newClientSpy = vitest.spyOn(Actor.prototype, 'newClient');
             const actorSpy = vitest.spyOn(ApifyClient.prototype, 'actor');
             const startSpy = vitest.spyOn(ActorClient.prototype, 'start').mockResolvedValue(runConfigs.run);
-            vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
-            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(runConfigs.finishedRun);
             await Actor.call(actId, input, {
                 contentType,
                 build,
@@ -1022,10 +1019,13 @@ describe('Actor', () => {
         const { input, taskId, token, build } = globalOptions;
         const { finishedRun } = runConfigs;
 
+        beforeEach(() => {
+            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(finishedRun);
+        });
+
         test('works as expected', async () => {
             const taskSpy = vitest.spyOn(ApifyClient.prototype, 'task');
             const startSpy = vitest.spyOn(TaskClient.prototype, 'start').mockResolvedValue(runConfigs.run);
-            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(finishedRun);
 
             const options = { memory, timeout, build, webhooks };
             const callOutput = await Actor.callTask(taskId, input, options);
@@ -1051,7 +1051,6 @@ describe('Actor', () => {
             const newClientSpy = vitest.spyOn(Actor.prototype, 'newClient');
             const taskSpy = vitest.spyOn(ApifyClient.prototype, 'task');
             const startSpy = vitest.spyOn(TaskClient.prototype, 'start').mockResolvedValue(runConfigs.run);
-            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(finishedRun);
             const callOutput = await Actor.callTask(taskId, input, {
                 token,
                 ...options,

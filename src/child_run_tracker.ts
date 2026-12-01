@@ -5,10 +5,12 @@ import type { Run as ActorRun } from 'apify-client';
 import { NotFoundError } from 'apify-client';
 import { z } from 'zod';
 
+import { ACTOR_JOB_STATUSES } from '@apify/consts';
 import log from '@apify/log';
 import { addTimeoutToPromise } from '@apify/timeout';
 
-import type { ChildRunClient } from './actor.js';
+import { ReentrantAsyncLock } from './utils.js';
+import type { ChildRunClient, InitOptions } from './actor.js';
 import type { ApifyClient } from './index.js';
 
 const CHILD_RUNS_KVS_KEY = 'SDK_CHILD_RUNS';
@@ -30,8 +32,9 @@ const registrySchema = z.looseObject({
 type ChildRunRegistry = z.infer<typeof registrySchema>;
 type ChildRunRecord = ChildRunRegistry['runs'][string];
 
-const ACTIVE_STATUSES = ['READY', 'RUNNING', 'ABORTING', 'TIMING-OUT'];
-const ABORTED_STATUSES = ['ABORTING', 'ABORTED'];
+const { READY, RUNNING, ABORTING, ABORTED, TIMING_OUT } = ACTOR_JOB_STATUSES;
+const ACTIVE_STATUSES: string[] = [READY, RUNNING, ABORTING, TIMING_OUT];
+const ABORTED_STATUSES: string[] = [ABORTING, ABORTED];
 
 /**
  * How long `abortRunsWithParent()` waits for the child runs to be aborted. The platform force-stops a gracefully aborted
@@ -51,12 +54,6 @@ const STATUS_MAX_AGE_MILLIS = 10_000;
 /** How often a start waiting for a concurrency slot counts the active runs again. */
 const CONCURRENCY_POLL_INTERVAL_MILLIS = 1_000;
 
-export interface ChildRunTrackerOptions {
-    trackChildRuns?: boolean;
-    disableExcessiveChildRunWarning?: boolean;
-    maxConcurrentChildRuns?: number;
-}
-
 /**
  * Records every child run of this run in the default key-value store, so that it can be listed, aborted together with
  * this run and counted against the concurrency limit, also after a migration, reboot or resurrection of this run.
@@ -70,16 +67,15 @@ export class ChildRunTracker {
     private registry: ChildRunRegistry = { runs: {} };
     private loading?: Promise<void>;
     private lastWrite: Promise<void> = Promise.resolve();
-    /** Client each run was started with in this process, so that a custom `token` is kept. */
+    /** A write that is queued and not started yet, which the changes made in the meantime join. */
+    private queuedWrite?: Promise<void>;
+    /** Client each run was started with in this process, if it is not the default one. */
     private clients = new Map<string, ApifyClient>();
     /** When the status of each record was last returned by the API, in this process. */
     private observedAt = new Map<string, number>();
     /** Starts whose runs are not recorded yet. */
     private startsInFlight = new Set<Promise<ActorRun>>();
-    /** Admits the starts waiting for a concurrency slot one at a time, in the order in which they arrived. */
-    private admission: Promise<void> = Promise.resolve();
-    /** Starts admitted by the concurrency limit whose runs are not recorded yet. */
-    private admittedStarts = 0;
+    private admissionLock = new ReentrantAsyncLock();
     /** Set once this run starts aborting its child runs, after which no run with `abortWithParent` is started. */
     private aborting?: Promise<void>;
 
@@ -92,7 +88,7 @@ export class ChildRunTracker {
         trackChildRuns = true,
         disableExcessiveChildRunWarning = false,
         maxConcurrentChildRuns,
-    }: ChildRunTrackerOptions) {
+    }: Pick<InitOptions, 'trackChildRuns' | 'disableExcessiveChildRunWarning' | 'maxConcurrentChildRuns'>) {
         this.enabled = trackChildRuns;
         this.warnOnExcessiveRuns = !disableExcessiveChildRunWarning;
 
@@ -111,34 +107,38 @@ export class ChildRunTracker {
      */
     async startChildRun(client: ApifyClient, abortWithParent: boolean, start: () => Promise<ActorRun>) {
         if (abortWithParent) this.assertEnabled('`abortWithParent`');
+        // A later process would abort the run with the default client.
+        if (abortWithParent && client !== this.defaultClient) {
+            throw new Error('`abortWithParent` cannot be combined with `token`, since the token is not stored.');
+        }
         if (!this.enabled) return start();
 
         await this.load();
-        const releaseSlot = await this.acquireSlot();
 
-        try {
+        // One start at a time is admitted, so that it counts as in flight before the next one checks the limit.
+        const { starting } = await this.admissionLock.runExclusive(async () => {
+            await this.waitForSlot();
             if (abortWithParent && this.aborting) {
                 throw new Error(
                     'A child run with `abortWithParent` was not started, because this run is being aborted.',
                 );
             }
 
-            const starting = (async () => {
+            const started = (async () => {
                 const run = await start();
                 const key = RUN_KEY_PREFIX + run.id;
-                this.clients.set(key, client);
+                if (client !== this.defaultClient) this.clients.set(key, client);
                 await this.record(key, { runId: run.id, status: run.status, abortWithParent });
                 return run;
             })();
+            this.startsInFlight.add(started);
+            return { starting: started };
+        });
 
-            this.startsInFlight.add(starting);
-            try {
-                return await starting;
-            } finally {
-                this.startsInFlight.delete(starting);
-            }
+        try {
+            return await starting;
         } finally {
-            releaseSlot();
+            this.startsInFlight.delete(starting);
         }
     }
 
@@ -256,30 +256,27 @@ export class ChildRunTracker {
     }
 
     /**
-     * Waits until one more run can start under the concurrency limit, and returns a function that frees the slot once
-     * the run is recorded or its start failed. Throws instead of waiting once this run is being aborted.
+     * Waits while the active runs and the starts in flight are at the concurrency limit. Throws instead of waiting
+     * once this run is being aborted.
      */
-    private async acquireSlot(): Promise<() => void> {
+    private async waitForSlot() {
         const maxRuns = this.maxConcurrentRuns;
-        if (maxRuns === undefined) return () => {};
+        if (maxRuns === undefined) return;
 
-        const admitted = this.admission.then(async () => {
-            while ((await this.countActiveRuns()) + this.admittedStarts >= maxRuns) {
-                if (this.aborting) {
-                    throw new Error('The child run was not started, because this run is being aborted.');
-                }
-                await new Promise((resolve) => {
-                    setTimeout(resolve, CONCURRENCY_POLL_INTERVAL_MILLIS);
-                });
+        const isAtLimit = (activeRuns: number) => activeRuns + this.startsInFlight.size >= maxRuns;
+        const recordedActiveRuns = () =>
+            Object.values(this.registry.runs).filter(({ status }) => ACTIVE_STATUSES.includes(status)).length;
+
+        // The recorded statuses can only overcount the active runs, so they are refreshed only when they would block.
+        while (isAtLimit(recordedActiveRuns()) && isAtLimit(await this.countActiveRuns())) {
+            if (this.aborting) {
+                throw new Error('The child run was not started, because this run is being aborted.');
             }
-            this.admittedStarts++;
-        });
-        this.admission = admitted.catch(() => {});
-        await admitted;
-
-        return () => {
-            this.admittedStarts--;
-        };
+            // Unlike `sleep()` from `@crawlee/utils`, which uses `node:timers/promises`, a global timer can be faked.
+            await new Promise((resolve) => {
+                setTimeout(resolve, CONCURRENCY_POLL_INTERVAL_MILLIS);
+            });
+        }
     }
 
     /**
@@ -315,20 +312,32 @@ export class ChildRunTracker {
 
         this.registry.runs[key] = record;
         this.warnIfExcessive();
+        await this.persist();
+    }
 
-        const write = this.lastWrite.then(async () =>
-            withDirectStorageAccess(async () => {
-                const store = await KeyValueStore.open();
-                await store.setValue(CHILD_RUNS_KVS_KEY, this.registry);
-            }),
-        );
-        this.lastWrite = write.catch(() => {});
-        await write;
+    /**
+     * Writes the registry once the write in progress finishes. The changes made until then are written together.
+     */
+    private async persist() {
+        if (!this.queuedWrite) {
+            const write = this.lastWrite.then(async () => {
+                this.queuedWrite = undefined;
+                await withDirectStorageAccess(async () => {
+                    const store = await KeyValueStore.open();
+                    await store.setValue(CHILD_RUNS_KVS_KEY, this.registry);
+                });
+            });
+            this.queuedWrite = write;
+            this.lastWrite = write.catch(() => {});
+        }
+        await this.queuedWrite;
     }
 
     private warnIfExcessive() {
+        if (!this.warnOnExcessiveRuns || this.warnedExcessiveRuns) return;
+
         const count = Object.keys(this.registry.runs).length;
-        if (!this.warnOnExcessiveRuns || this.warnedExcessiveRuns || count <= EXCESSIVE_CHILD_RUNS_THRESHOLD) return;
+        if (count <= EXCESSIVE_CHILD_RUNS_THRESHOLD) return;
 
         this.warnedExcessiveRuns = true;
         log.warning(
