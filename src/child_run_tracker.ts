@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { KeyValueStore, withDirectStorageAccess } from '@crawlee/core';
 import { sleep } from '@crawlee/utils';
-import type { Run as ActorRun, RunClient, RunResurrectOptions } from 'apify-client';
+import type { Run as ActorRun, RunClient, RunResurrectOptions, StreamedLog } from 'apify-client';
 import { NotFoundError } from 'apify-client';
 import { z } from 'zod';
 
@@ -34,6 +34,15 @@ export interface TrackedChildRun extends ChildRunInfo {
     history: ChildRunInfo[];
     /** Whether the run is aborted when this run is gracefully aborted. */
     abortWithParent: boolean;
+    /** ISO 8601 timestamp of the last line of the run's log that this run redirected, if it redirected any. */
+    logRedirectedAt?: string;
+}
+
+/** A log redirect in progress. */
+interface LogRedirect {
+    runName: string;
+    runId: string;
+    streamedLog: Pick<StreamedLog, 'lastRedirectedAt'>;
 }
 
 export interface ChildRunRequest {
@@ -78,6 +87,7 @@ const trackedRunsSchema = z.record(
         checksum: z.string(),
         history: z.array(childRunInfoSchema).default([]),
         abortWithParent: z.boolean().default(false),
+        logRedirectedAt: z.string().optional(),
     }),
 );
 
@@ -112,6 +122,8 @@ export const ABORT_WITH_PARENT_TIMEOUT_MILLIS = 10_000;
 
 export class ChildRunTracker {
     private trackedRuns: Record<string, TrackedChildRun> = {};
+    /** The default key-value store, as opened by `load()`. */
+    private store?: KeyValueStore;
     private loading?: Promise<void>;
     /** Client each name was last started or resumed with in this process, so a custom `token` is kept. */
     private clients = new Map<string, ApifyClient>();
@@ -119,6 +131,7 @@ export class ChildRunTracker {
     private locks = new Map<string, ReentrantAsyncLock>();
     /** Set once this run is being gracefully aborted, after which no run with `abortWithParent` is started. */
     private isParentAborting = false;
+    private logRedirects = new Set<LogRedirect>();
 
     /**
      * Throws if the run tracked under `runName` was started for a different Actor / task or input,
@@ -147,7 +160,7 @@ export class ChildRunTracker {
         startOptions: RunResurrectOptions,
         abortWithParent: boolean,
         start: () => Promise<ActorRun>,
-    ): Promise<{ run: ActorRun; resumed: boolean }> {
+    ): Promise<{ run: ActorRun }> {
         return this.getLock(runName).runExclusive(async () => {
             if (abortWithParent && this.isParentAborting) {
                 throw new Error(
@@ -184,13 +197,13 @@ export class ChildRunTracker {
                 }
                 await this.update(runName, run);
                 this.clients.set(runName, client);
-                return { run, resumed: true };
+                return { run };
             }
 
             const run = await start();
             await this.track(runName, run, request, trackedRun?.status ?? 'LOST', abortWithParent);
             this.clients.set(runName, client);
-            return { run, resumed: false };
+            return { run };
         });
     }
 
@@ -234,6 +247,57 @@ export class ChildRunTracker {
 
         tracked.status = run.status;
         await this.persist();
+    }
+
+    /**
+     * Returns the time to redirect the log of the run from, so that the redirect continues right after the last
+     * recorded line. It is `undefined`, which stands for the whole log, when no line was recorded yet or the run is
+     * not the current one under `runName`.
+     */
+    async getLogRedirectStart(runName: string, runId: string): Promise<Date | undefined> {
+        const tracked = await this.get(runName);
+        if (tracked?.runId !== runId || !tracked.logRedirectedAt) return undefined;
+
+        // Log timestamps have millisecond precision.
+        return new Date(new Date(tracked.logRedirectedAt).getTime() + 1);
+    }
+
+    /**
+     * Records how far `streamedLog` gets with the log of the run on each `persistLogRedirects()` call. Call the
+     * returned function once the redirect is stopped, to record it one last time. Lines redirected after the last
+     * record are redirected again by a redirect that continues from it.
+     */
+    trackLogRedirect(runName: string, runId: string, streamedLog: LogRedirect['streamedLog']) {
+        const logRedirect = { runName, runId, streamedLog };
+        this.logRedirects.add(logRedirect);
+
+        return async () => {
+            this.logRedirects.delete(logRedirect);
+            await this.saveLogRedirects([logRedirect]);
+        };
+    }
+
+    /**
+     * Records how far each log redirect in progress got, in a single write.
+     */
+    async persistLogRedirects() {
+        await this.saveLogRedirects([...this.logRedirects]);
+    }
+
+    private async saveLogRedirects(logRedirects: LogRedirect[]) {
+        const trackedRuns = await this.load();
+        let changed = false;
+
+        for (const { runName, runId, streamedLog } of logRedirects) {
+            const tracked = trackedRuns[runName];
+            const logRedirectedAt = streamedLog.lastRedirectedAt?.toISOString();
+            if (tracked?.runId !== runId || !logRedirectedAt || tracked.logRedirectedAt === logRedirectedAt) continue;
+
+            tracked.logRedirectedAt = logRedirectedAt;
+            changed = true;
+        }
+
+        if (changed) await this.persist();
     }
 
     /**
@@ -307,10 +371,9 @@ export class ChildRunTracker {
 
     private async persist() {
         const write = this.lastWrite.then(async () =>
-            withDirectStorageAccess(async () => {
-                const defaultStore = await KeyValueStore.open();
-                await defaultStore.setValue(CHILD_RUNS_KVS_KEY, this.trackedRuns);
-            }),
+            // An event listener runs outside the scope of the Actor's methods, where `KeyValueStore.open()` may
+            // resolve to another store.
+            withDirectStorageAccess(async () => this.store!.setValue(CHILD_RUNS_KVS_KEY, this.trackedRuns)),
         );
         this.lastWrite = write.catch(() => {});
         await write;
@@ -321,7 +384,10 @@ export class ChildRunTracker {
      */
     async load() {
         this.loading ??= KeyValueStore.open()
-            .then(async (defaultStore) => defaultStore.getValue(CHILD_RUNS_KVS_KEY))
+            .then(async (defaultStore) => {
+                this.store = defaultStore;
+                return defaultStore.getValue(CHILD_RUNS_KVS_KEY);
+            })
             .then((storedRuns) => {
                 const parsed = trackedRunsSchema.safeParse(storedRuns ?? {});
                 if (!parsed.success) {

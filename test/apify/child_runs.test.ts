@@ -54,6 +54,13 @@ describe('child run tracking with `runName`', () => {
 
     const getChildRunLedger = async (actor: Actor) =>
         (await actor.openKeyValueStore()).getValue<Record<string, TrackedChildRun>>('APIFY_ACTOR_CHILD_RUNS');
+    const lastRedirectedAt = new Date('2026-01-01T00:01:00.123Z');
+    /** Stands in for the log redirect of a run that got as far as the line logged at `redirectedUntil`. */
+    const streamedLogRedirectedUntil = (redirectedUntil: Date | undefined) => ({
+        start: vitest.fn(),
+        stop: vitest.fn().mockResolvedValue(undefined),
+        lastRedirectedAt: redirectedUntil,
+    });
     const newActor = () => createIsolatedActor({ storageClient: storage }).actor;
 
     beforeEach(() => {
@@ -381,12 +388,13 @@ describe('child run tracking with `runName`', () => {
 
         expect(run).toEqual(finishedRun);
         expect(startSpy).not.toBeCalled();
-        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: expect.any(Date) });
+        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: undefined });
         expect((await getChildRunLedger(actor))![runName].status).toBe('SUCCEEDED');
     });
 
-    test('call() waits for a resurrected run without replaying its log', async () => {
-        await newActor().start(actId, input, { runName });
+    test('call() waits for a resurrected run and continues its log after the last redirected line', async () => {
+        getStreamedLogSpy.mockResolvedValue(streamedLogRedirectedUntil(lastRedirectedAt));
+        await newActor().call(actId, input, { runName });
         startSpy.mockClear();
         getSpy.mockResolvedValue({ ...startedRun, status: 'ABORTED' });
 
@@ -395,7 +403,89 @@ describe('child run tracking with `runName`', () => {
         expect(run).toEqual(finishedRun);
         expect(startSpy).not.toBeCalled();
         expect(resurrectSpy).toBeCalledWith(expect.objectContaining({ timeoutSecs: 'noTimeout' }));
-        expect(getStreamedLogSpy).toBeCalledWith(expect.objectContaining({ since: expect.any(Date) }));
+        expect(getStreamedLogSpy).toHaveBeenLastCalledWith(
+            expect.objectContaining({ since: new Date(lastRedirectedAt.getTime() + 1) }),
+        );
+    });
+
+    test('call() records the last redirected log line once the redirect stops', async () => {
+        const streamedLog = streamedLogRedirectedUntil(undefined);
+        getStreamedLogSpy.mockResolvedValue(streamedLog);
+        // The last lines are redirected only while the redirect is being stopped.
+        streamedLog.stop.mockImplementation(async () => {
+            streamedLog.lastRedirectedAt = lastRedirectedAt;
+        });
+        const actor = newActor();
+
+        await actor.call(actId, input, { runName });
+
+        expect((await getChildRunLedger(actor))![runName].logRedirectedAt).toBe(lastRedirectedAt.toISOString());
+    });
+
+    test('call() that redirects no log line keeps the one recorded before', async () => {
+        getStreamedLogSpy.mockResolvedValue(streamedLogRedirectedUntil(lastRedirectedAt));
+        await newActor().call(actId, input, { runName });
+        getStreamedLogSpy.mockResolvedValue(streamedLogRedirectedUntil(undefined));
+
+        const actor = newActor();
+        await actor.call(actId, input, { runName });
+
+        expect((await getChildRunLedger(actor))![runName].logRedirectedAt).toBe(lastRedirectedAt.toISOString());
+    });
+
+    test('call() records the last redirected log line when waiting for the run fails', async () => {
+        getStreamedLogSpy.mockResolvedValue(streamedLogRedirectedUntil(lastRedirectedAt));
+        waitForFinishSpy.mockRejectedValue(new Error('boom'));
+        const actor = newActor();
+
+        await expect(actor.call(actId, input, { runName })).rejects.toThrow('boom');
+
+        expect((await getChildRunLedger(actor))![runName].logRedirectedAt).toBe(lastRedirectedAt.toISOString());
+    });
+
+    test('the `persistState` event records the last redirected log line while call() still waits', async () => {
+        const streamedLog = streamedLogRedirectedUntil(undefined);
+        getStreamedLogSpy.mockResolvedValue(streamedLog);
+        const { promise: runFinished, resolve: finishRun } = Promise.withResolvers<ActorRun>();
+        waitForFinishSpy.mockReturnValue(runFinished);
+        const { actor, events } = createIsolatedActor({ storageClient: storage });
+        await actor.init({ gracefulShutdown: false });
+
+        const call = actor.call(actId, input, { runName });
+        await vitest.waitFor(() => expect(streamedLog.start).toBeCalled());
+        streamedLog.lastRedirectedAt = lastRedirectedAt;
+        events.emit(ACTOR_EVENT_NAMES.PERSIST_STATE, { isMigrating: true });
+        await events.waitForAllListenersToComplete();
+        const ledgerWhileWaiting = await getChildRunLedger(actor);
+        finishRun(finishedRun);
+        await call;
+
+        expect(ledgerWhileWaiting![runName]).toMatchObject({
+            status: 'RUNNING',
+            logRedirectedAt: lastRedirectedAt.toISOString(),
+        });
+    });
+
+    test('the log redirect of a replaced run is not recorded under its name', async () => {
+        const streamedLog = streamedLogRedirectedUntil(undefined);
+        getStreamedLogSpy.mockResolvedValue(streamedLog);
+        const { promise: runFinished, resolve: finishRun } = Promise.withResolvers<ActorRun>();
+        waitForFinishSpy.mockReturnValueOnce(runFinished);
+        const actor = newActor();
+
+        const call = actor.call(actId, input, { runName });
+        await vitest.waitFor(() => expect(streamedLog.start).toBeCalled());
+        // The run fails, and a start under the same name replaces it.
+        getSpy.mockResolvedValue({ ...startedRun, status: 'FAILED' });
+        startSpy.mockResolvedValue({ ...startedRun, id: 'replacement-run' });
+        await actor.start(actId, input, { runName });
+        streamedLog.lastRedirectedAt = lastRedirectedAt;
+        finishRun({ ...startedRun, status: 'FAILED' } as ActorRun);
+        await call;
+
+        const tracked = (await getChildRunLedger(actor))![runName];
+        expect(tracked.runId).toBe('replacement-run');
+        expect(tracked.logRedirectedAt).toBeUndefined();
     });
 
     test('call() stops the log stream when waiting for the run fails', async () => {

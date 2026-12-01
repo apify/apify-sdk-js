@@ -184,6 +184,9 @@ export interface ChildRunOptions {
      * starting a new one, including after a migration or resurrection of this run. A run that was aborted or timed out
      * is resurrected with the given options, once it finishes aborting or timing out. A run that failed is replaced
      * by a new one. Reusing the name for a different Actor, task or input throws, unless the tracked run is replaced.
+     *
+     * `Actor.call()` records the last log line it redirected, on each `persistState` event and when it returns, and
+     * a later call under the same name continues the redirect after that line.
      */
     runName?: string;
     /**
@@ -396,6 +399,9 @@ export class Actor<Data extends Dictionary = Dictionary> {
     /** Aborts the child runs started with `abortWithParent` on the `aborting` event. */
     readonly #abortChildRunsWithParent = async () => this.#childRunTracker.abortRunsWithParent(this.apifyClient);
 
+    /** Records how far the logs of the child runs are redirected on the `persistState` event. */
+    readonly #persistChildRunLogRedirects = async () => this.#childRunTracker.persistLogRedirects();
+
     /** How Apify platform request queues are consumed; set from {@link InitOptions.requestQueueAccess}. */
     #requestQueueAccess: RequestQueueAccessMode = 'single';
 
@@ -594,6 +600,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         this.#statusMessageForwarder = async ({ message, isStatusMessageTerminal }: EventStatusMessageData) =>
             this.#updateRunStatusMessage(message, isStatusMessageTerminal);
         this.on(EventType.STATUS_MESSAGE, this.#statusMessageForwarder);
+        this.on(EventType.PERSIST_STATE, this.#persistChildRunLogRedirects);
 
         // Attach listeners queued before init(), then connect to the platform events only after all handlers
         // are registered, so that an event sent right after the connection opens (e.g. an already pending
@@ -706,6 +713,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
                 if (this.#statusMessageForwarder) {
                     this.off(EventType.STATUS_MESSAGE, this.#statusMessageForwarder);
                 }
+                this.off(EventType.PERSIST_STATE, this.#persistChildRunLogRedirects);
 
                 if (client.teardown) {
                     let finished = false;
@@ -818,7 +826,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
         const startOptions = { ...otherOptions, runTimeoutSecs, timeoutSecs, signal };
-        const { run, resumed } = await this.#childRunTracker.startOrResumeChildRun(
+        const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
             { type: 'actor', id: actorId, input },
@@ -827,9 +835,10 @@ export class Actor<Data extends Dictionary = Dictionary> {
             async () => client.actor(actorId).start(input, startOptions),
         );
 
-        // The earlier part of a resumed run's log was already redirected before the migration.
-        const since = resumed ? new Date() : undefined;
+        // The log of a resumed run continues after the last line redirected before the migration.
+        const since = await this.#childRunTracker.getLogRedirectStart(runName, run.id);
         const streamedLog = await client.run(run.id).getStreamedLog({ toLog: log, since, signal });
+        const stopTrackingLog = streamedLog && this.#childRunTracker.trackLogRedirect(runName, run.id, streamedLog);
         streamedLog?.start();
         try {
             const finishedRun = await client.run(run.id).waitForFinish({ waitSecs, timeoutSecs, signal });
@@ -837,6 +846,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
             return finishedRun;
         } finally {
             await streamedLog?.stop();
+            await stopTrackingLog?.();
         }
     }
 
