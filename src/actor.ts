@@ -190,9 +190,9 @@ export interface ChildRunOptions {
     /**
      * Gracefully abort the child run when this run is gracefully aborted. Requires `runName`.
      *
-     * The latest call under the same `runName` sets the value. Once this run is being aborted, a call with this option
-     * throws instead of starting or returning a run. A hard abort, timeout or crash of this run leaves
-     * the child run running.
+     * A call under a `runName` that is already recorded replaces the recorded value, unless the option is left out.
+     * Once this run is being aborted, a call with this option throws instead of starting or returning a run. A hard
+     * abort, timeout or crash of this run leaves the child run running.
      *
      * A run started with a custom `token` is aborted with that token, except for a run started before a migration or
      * resurrection of this run, which is aborted with the default client.
@@ -821,7 +821,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async call(actorId: string, input?: ActorInput, options: CallOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
+        const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
@@ -875,7 +875,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async start(actorId: string, input?: ActorInput, options: StartOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
+        const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
@@ -975,7 +975,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async callTask(taskId: string, input?: Dictionary, options: CallTaskOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
+        const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
@@ -1039,7 +1039,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async startTask(taskId: string, input?: Dictionary, options: StartTaskOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, runName, abortWithParent = false, ...rest } = options;
+        const { token, timeout: _timeout, runName, abortWithParent, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');

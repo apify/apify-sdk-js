@@ -131,13 +131,13 @@ export class ChildRunTracker {
      * Returns the child run recorded under `runName` in whatever status it is in. Starts a new one using `start` and
      * records it under `runName` if there is none, or if the recorded one no longer exists. Throws if the run recorded
      * under `runName` was started for a different Actor / task, input or run options. `abortWithParent` replaces the
-     * recorded value.
+     * recorded value, unless it is `undefined`.
      */
     async startOrResumeChildRun(
         client: ApifyClient,
         runName: string,
         request: ChildRunRequest,
-        abortWithParent: boolean,
+        abortWithParent: boolean | undefined,
         start: () => Promise<ActorRun>,
     ): Promise<{ run: ActorRun; resumed: boolean }> {
         if (!RUN_NAME_REGEX.test(runName)) {
@@ -167,7 +167,11 @@ export class ChildRunTracker {
             const recordedRun = recorded ? await getRecordedRun(client.run(recorded.runId)) : undefined;
 
             if (recordedRun) {
-                await this.record(key, { ...recorded, status: recordedRun.status, abortWithParent });
+                await this.record(key, {
+                    ...recorded,
+                    status: recordedRun.status,
+                    abortWithParent: abortWithParent ?? recorded!.abortWithParent,
+                });
                 this.clients.set(key, client);
                 return { run: recordedRun, resumed: true };
             }
@@ -179,7 +183,12 @@ export class ChildRunTracker {
             }
 
             const run = await start();
-            await this.record(key, { runId: run.id, status: run.status, abortWithParent, checksum });
+            await this.record(key, {
+                runId: run.id,
+                status: run.status,
+                abortWithParent: abortWithParent ?? false,
+                checksum,
+            });
             this.clients.set(key, client);
             return { run, resumed: false };
         });

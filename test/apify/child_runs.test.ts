@@ -446,7 +446,7 @@ describe('child run tracking with `runName`', () => {
             expect([runs['name:with'].abortWithParent, runs['name:without'].abortWithParent]).toEqual([true, false]);
         });
 
-        test('the latest call under a run name sets `abortWithParent`', async () => {
+        test('a later call under a run name replaces `abortWithParent`', async () => {
             const { actor, events } = await newInitializedActor();
             await actor.start(actId, input, { runName });
             await actor.start(actId, input, { runName, abortWithParent: true });
@@ -454,6 +454,16 @@ describe('child run tracking with `runName`', () => {
             await abortParent(events);
 
             expect(startSpy).toBeCalledTimes(1);
+            expect(abortedRunIds()).toEqual([startedRun.id]);
+        });
+
+        test('a later call under a run name without `abortWithParent` keeps the recorded value', async () => {
+            const { actor, events } = await newInitializedActor();
+            await actor.start(actId, input, { runName, abortWithParent: true });
+            await actor.start(actId, input, { runName });
+
+            await abortParent(events);
+
             expect(abortedRunIds()).toEqual([startedRun.id]);
         });
 
