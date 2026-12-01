@@ -12,6 +12,9 @@ jobs:
         permissions:
             contents: read
         runs-on: ubuntu-26.04
+        environment:
+            name: docs
+            deployment: false
         outputs:
             sha: ${{ steps.sha.outputs.sha }}
 
@@ -50,7 +53,6 @@ jobs:
               working-directory: ./website
               env:
                   APIFY_SIGNING_TOKEN: ${{ secrets.APIFY_SIGNING_TOKEN }}
-                  SMARTLOOK_PROJECT_KEY: ${{ secrets.SMARTLOOK_DOCS_PROJECT_KEY }}
                   SEGMENT_TOKEN: ${{ secrets.SEGMENT_TOKEN }}
 
             - name: Upload GitHub Pages artifact

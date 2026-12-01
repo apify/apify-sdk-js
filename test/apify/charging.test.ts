@@ -1,6 +1,7 @@
 import {
     createStorageTransaction,
     Dataset,
+    EventType,
     MemoryStorageBackend,
     withDirectStorageAccess,
     withStorageTransaction,
@@ -13,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, onTestFinished, test } from 'v
 
 import log from '@apify/log';
 
-import { DEFAULT_DATASET_ITEM_EVENT } from '../../src/charging.js';
+import { CHARGING_STATE_KEY, DEFAULT_DATASET_ITEM_EVENT } from '../../src/charging.js';
 import { createIsolatedActor, initIsolatedDefaultActor, useInMemoryStorage } from '../createIsolatedActor.js';
 import { resetGlobalState } from '../resetGlobalState.js';
 
@@ -63,7 +64,7 @@ function setUpPlatformEnv(
 
 /**
  * Sets up environment variables for local pay-per-event testing.
- * In local mode, all events cost 1 USD regardless of pricing info.
+ * In local mode, events missing from the pricing info cost 1 USD.
  */
 function setUpLocalTestEnv(options: { maxTotalChargeUsd?: string } = {}) {
     process.env.ACTOR_TEST_PAY_PER_EVENT = '1';
@@ -653,6 +654,26 @@ describe('ChargingManager', () => {
                 });
                 expect(loggerWarnSpy).not.toHaveBeenCalled();
             });
+
+            test('when running locally should price it at $1, while known events keep their loaded price', async () => {
+                setUpLocalTestEnv({ maxTotalChargeUsd: '10' });
+                process.env.APIFY_ACTOR_PRICING_INFO = JSON.stringify({
+                    pricingModel: 'PAY_PER_EVENT',
+                    pricingPerEvent: {
+                        actorChargeEvents: { 'known-event': { eventTitle: 'Known', eventPriceUsd: 5 } },
+                    },
+                });
+                process.env.APIFY_CHARGED_ACTOR_EVENT_COUNTS = '{}';
+
+                await initIsolatedDefaultActor();
+                const chargingManager = Actor.getChargingManager();
+
+                expect(chargingManager.calculateMaxEventChargeCountWithinLimit('known-event')).toBe(2);
+                expect(chargingManager.calculatePushDataLimit(5, { eventName: 'known-event' })).toBe(2);
+
+                const chargeResult = await chargingManager.charge({ eventName: 'unknown-event', count: 4 });
+                expect(chargeResult.chargeableWithinLimit).toStrictEqual({ 'known-event': 1 });
+            });
         });
     });
 
@@ -1208,6 +1229,80 @@ describe('ChargingManager', () => {
             await initIsolatedDefaultActor({ storage: new MemoryStorageBackend() });
 
             expect(openSpy).not.toHaveBeenCalledWith('charging-log');
+        });
+    });
+    describe('charged event counts across container restarts', () => {
+        const pricingInfo = {
+            search: { eventTitle: 'Search', eventPriceUsd: 0.01 },
+            scrape: { eventTitle: 'Scrape', eventPriceUsd: 0.05 },
+        };
+
+        function mockRunApi() {
+            vitest.spyOn(Actor.apifyClient, 'run').mockReturnValue({
+                charge: vitest.fn().mockResolvedValue(undefined),
+                reboot: vitest.fn().mockResolvedValue(undefined),
+            } as any);
+        }
+
+        test('are persisted on the persist state event', async () => {
+            setUpPlatformEnv({ maxTotalChargeUsd: '10', pricingInfo, chargedEventCounts: { search: 1, scrape: 2 } });
+            const { events } = await initIsolatedDefaultActor({ storage: new MemoryStorageBackend() });
+            mockRunApi();
+
+            await Actor.charge({ eventName: 'search', count: 2 });
+            events.emit(EventType.PERSIST_STATE, { isMigrating: true });
+            await events.waitForAllListenersToComplete();
+
+            expect(await Actor.getValue(CHARGING_STATE_KEY)).toEqual({ chargedEventCounts: { search: 3, scrape: 2 } });
+        });
+
+        test('are restored from the default key-value store where higher than the env var counts', async () => {
+            const storage = new MemoryStorageBackend();
+            setUpPlatformEnv({ maxTotalChargeUsd: '10', pricingInfo, chargedEventCounts: { search: 1, scrape: 2 } });
+
+            // The first container charges and exits, which persists the counts.
+            const first = await initIsolatedDefaultActor({ storage });
+            mockRunApi();
+            await Actor.charge({ eventName: 'search', count: 2 });
+            await first.actor.exit({ exit: false });
+
+            // The second container starts from the env var counts, which the platform recorded when the run started.
+            await initIsolatedDefaultActor({ storage });
+            const chargingManager = Actor.getChargingManager();
+
+            expect(chargingManager.getChargedEventCount('search')).toBe(3);
+            expect(chargingManager.getChargedEventCount('scrape')).toBe(2);
+            expect(chargingManager.calculateMaxEventChargeCountWithinLimit('search')).toBe(987);
+        });
+
+        test('are written when a reboot from inside a storage transaction persists them', async () => {
+            setUpPlatformEnv({ maxTotalChargeUsd: '10', pricingInfo, chargedEventCounts: { search: 1, scrape: 2 } });
+            await initIsolatedDefaultActor({ storage: new MemoryStorageBackend() });
+            mockRunApi();
+            await Actor.charge({ eventName: 'search' });
+
+            // A crawler runs its request handler inside a storage transaction, which buffers key-value store
+            // writes until the handler commits. A reboot from the handler never commits.
+            const transaction = createStorageTransaction();
+            try {
+                await transaction.run(async () => Actor.reboot({ customAfterSleepMillis: 0 }));
+                transaction.rollback();
+            } finally {
+                transaction.dispose();
+            }
+
+            expect(await Actor.getValue(CHARGING_STATE_KEY)).toEqual({ chargedEventCounts: { search: 2, scrape: 2 } });
+        });
+
+        test('are kept in memory only in a local run', async () => {
+            setUpLocalTestEnv({ maxTotalChargeUsd: '10' });
+            const { events } = await initIsolatedDefaultActor({ storage: new MemoryStorageBackend() });
+
+            await Actor.charge({ eventName: 'search' });
+            events.emit(EventType.PERSIST_STATE, { isMigrating: true });
+            await events.waitForAllListenersToComplete();
+
+            expect(await Actor.getValue(CHARGING_STATE_KEY)).toBeNull();
         });
     });
 });
