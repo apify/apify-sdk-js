@@ -421,6 +421,34 @@ describe('child run tracking with `runName`', () => {
         expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
     });
 
+    describe('trackChildRuns: false', () => {
+        const newUntrackedActor = async () => {
+            const { actor } = createIsolatedActor({ storageClient: storage });
+            await actor.init({ gracefulShutdown: false, trackChildRuns: false });
+            return actor;
+        };
+
+        test('child runs are neither recorded nor read', async () => {
+            await (await newActor().openKeyValueStore()).setValue('SDK_CHILD_RUNS', 'malformed');
+            const actor = await newUntrackedActor();
+
+            expect(await actor.start(actId, input)).toEqual(startedRun);
+            expect(await actor.call(actId, input)).toEqual(finishedRun);
+            expect(await getRegistry(actor)).toBe('malformed');
+        });
+
+        test.each([
+            ['`Actor.childRuns()`', async (actor: Actor) => actor.childRuns()],
+            ['`runName`', async (actor: Actor) => actor.start(actId, input, { runName })],
+            ['`abortWithParent`', async (actor: Actor) => actor.start(actId, input, { abortWithParent: true })],
+        ])('%s throws', async (feature, use) => {
+            const actor = await newUntrackedActor();
+
+            await expect(use(actor)).rejects.toThrow(`${feature} requires child run tracking`);
+            expect(startSpy).not.toBeCalled();
+        });
+    });
+
     describe.each([
         ['reboot()', 'reboot' as const, async (actor: Actor) => actor.reboot({ customAfterSleepMillis: 0 })],
         [

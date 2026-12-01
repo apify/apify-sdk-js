@@ -117,6 +117,14 @@ export interface InitOptions {
      * @default 0
      */
     gracefulShutdownDelayMillis?: number;
+    /**
+     * Whether to record the child runs started by `Actor.start()`, `Actor.call()`, `Actor.startTask()` and
+     * `Actor.callTask()` in the default key-value store. `Actor.childRuns()`, `runName` and `abortWithParent` need it.
+     *
+     * The whole record is rewritten on every change, so a run that starts many child runs may want to turn it off.
+     * @default true
+     */
+    trackChildRuns?: boolean;
 }
 
 /**
@@ -630,7 +638,11 @@ export class Actor<Data extends Dictionary = Dictionary> {
         });
         log.debug(`Default storages purged`);
 
-        await this.#childRunTracker.load();
+        if (options.trackChildRuns === false) {
+            this.#childRunTracker.disable();
+        } else {
+            await this.#childRunTracker.load();
+        }
 
         this.#runPromise = undefined;
         this.#actorPromise = undefined;

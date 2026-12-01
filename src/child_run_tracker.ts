@@ -123,6 +123,8 @@ export const ABORT_WITH_PARENT_TIMEOUT_MILLIS = 10_000;
 export const STARTS_IN_FLIGHT_TIMEOUT_MILLIS = 10_000;
 
 export class ChildRunTracker {
+    /** Turned off by `trackChildRuns: false`, after which the registry is neither read nor written. */
+    private enabled = true;
     private registry: ChildRunRegistry = { runs: {} };
     private loading?: Promise<void>;
     /** Client each run was last started or returned with in this process, so a custom `token` is kept. */
@@ -147,6 +149,8 @@ export class ChildRunTracker {
         abortWithParent: boolean | undefined,
         start: () => Promise<ActorRun>,
     ): Promise<{ run: ActorRun; resumed: boolean }> {
+        this.assertEnabled('`runName`');
+
         if (!RUN_NAME_REGEX.test(runName)) {
             throw new Error(
                 `Invalid run name "${runName}". A run name can contain only letters, digits, \`_\` and \`-\`.`,
@@ -210,6 +214,9 @@ export class ChildRunTracker {
      * Starts a child run without a run name using `start`, and records it under its ID.
      */
     async startChildRun(client: ApifyClient, abortWithParent: boolean, start: () => Promise<ActorRun>) {
+        if (abortWithParent) this.assertEnabled('`abortWithParent`');
+        if (!this.enabled) return start();
+
         await this.load();
 
         if (abortWithParent && this.aborting) {
@@ -244,6 +251,8 @@ export class ChildRunTracker {
      * Records the latest observed status of the run started with `runName`, or without a run name.
      */
     async update(runName: string | undefined, run: ActorRun) {
+        if (!this.enabled) return;
+
         const key = runName === undefined ? RUN_KEY_PREFIX + run.id : NAME_KEY_PREFIX + runName;
         const recorded = (await this.load()).runs[key];
 
@@ -257,6 +266,7 @@ export class ChildRunTracker {
      * returned with in this process, or `defaultClient` (e.g. for a run recorded before a migration).
      */
     async getRunClients(defaultClient: ApifyClient): Promise<ChildRunClient[]> {
+        this.assertEnabled('`Actor.childRuns()`');
         const { runs } = await this.load();
 
         return Object.entries(runs).map(
@@ -319,6 +329,21 @@ export class ChildRunTracker {
         ).catch((error) => log.warning(error.message));
     }
 
+    /**
+     * Turns child run tracking off, before the registry is loaded.
+     */
+    disable() {
+        this.enabled = false;
+    }
+
+    private assertEnabled(feature: string) {
+        if (!this.enabled) {
+            throw new Error(
+                `${feature} requires child run tracking, which is turned off with \`trackChildRuns: false\`.`,
+            );
+        }
+    }
+
     private async trackStart(starting: Promise<ActorRun>) {
         this.startsInFlight.add(starting);
         try {
@@ -357,6 +382,8 @@ export class ChildRunTracker {
      * Loads the child run registry from the default key-value store, once.
      */
     async load() {
+        if (!this.enabled) return this.registry;
+
         this.loading ??= KeyValueStore.open()
             .then(async (defaultStore) => defaultStore.getValue(CHILD_RUNS_KVS_KEY))
             .then((stored) => {
