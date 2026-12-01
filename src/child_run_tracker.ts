@@ -59,7 +59,8 @@ const CONCURRENCY_POLL_INTERVAL_MILLIS = 1_000;
  * this run and counted against the concurrency limit, also after a migration, reboot or resurrection of this run.
  */
 export class ChildRunTracker {
-    private enabled = true;
+    /** Set by `configure()` in `Actor.init()`. Child runs started before it are not tracked. */
+    private enabled?: boolean;
     private warnOnExcessiveRuns = true;
     private warnedExcessiveRuns = false;
     private maxConcurrentRuns?: number;
@@ -75,6 +76,8 @@ export class ChildRunTracker {
     private observedAt = new Map<string, number>();
     /** Starts whose runs are not recorded yet. */
     private startsInFlight = new Set<Promise<ActorRun>>();
+    /** Start requests that have not returned yet, which the concurrency limit counts. */
+    private pendingStartRequests = 0;
     private admissionLock = new ReentrantAsyncLock();
     /** Set once this run starts aborting its child runs, after which no run with `abortWithParent` is started. */
     private aborting?: Promise<void>;
@@ -115,7 +118,7 @@ export class ChildRunTracker {
 
         await this.load();
 
-        // One start at a time is admitted, so that it counts as in flight before the next one checks the limit.
+        // One start at a time is admitted, so that it is counted before the next one checks the limit.
         const { starting } = await this.admissionLock.runExclusive(async () => {
             await this.waitForSlot();
             if (abortWithParent && this.aborting) {
@@ -124,8 +127,15 @@ export class ChildRunTracker {
                 );
             }
 
+            this.pendingStartRequests++;
             const started = (async () => {
-                const run = await start();
+                let run: ActorRun;
+                try {
+                    run = await start();
+                } finally {
+                    // The run is recorded right after this, so it never counts twice or not at all.
+                    this.pendingStartRequests--;
+                }
                 const key = RUN_KEY_PREFIX + run.id;
                 if (client !== this.defaultClient) this.clients.set(key, client);
                 await this.record(key, { runId: run.id, status: run.status, abortWithParent });
@@ -158,6 +168,8 @@ export class ChildRunTracker {
      * this process, or the default one (e.g. for a run recorded before a migration).
      */
     async getRunClients(): Promise<ChildRunClient[]> {
+        // Nothing is recorded before `Actor.init()`, whose missing call `Actor.childRuns()` warns about.
+        if (this.enabled === undefined) return [];
         this.assertEnabled('`Actor.childRuns()`');
         const { runs } = await this.load();
 
@@ -256,18 +268,18 @@ export class ChildRunTracker {
     }
 
     /**
-     * Waits while the active runs and the starts in flight are at the concurrency limit. Throws instead of waiting
-     * once this run is being aborted.
+     * Waits while the active runs and the pending start requests are at the concurrency limit. Throws instead of
+     * waiting once this run is being aborted.
      */
     private async waitForSlot() {
         const maxRuns = this.maxConcurrentRuns;
         if (maxRuns === undefined) return;
 
-        const isAtLimit = (activeRuns: number) => activeRuns + this.startsInFlight.size >= maxRuns;
+        const isAtLimit = (activeRuns: number) => activeRuns + this.pendingStartRequests >= maxRuns;
         const recordedActiveRuns = () =>
             Object.values(this.registry.runs).filter(({ status }) => ACTIVE_STATUSES.includes(status)).length;
 
-        // The recorded statuses can only overcount the active runs, so they are refreshed only when they would block.
+        // The recorded active statuses are refreshed only when they would block, since a refresh can only lower them.
         while (isAtLimit(recordedActiveRuns()) && isAtLimit(await this.countActiveRuns())) {
             if (this.aborting) {
                 throw new Error('The child run was not started, because this run is being aborted.');
@@ -348,6 +360,9 @@ export class ChildRunTracker {
     }
 
     private assertEnabled(feature: string) {
+        if (this.enabled === undefined) {
+            throw new Error(`${feature} requires child run tracking, which starts in \`Actor.init()\`.`);
+        }
         if (!this.enabled) {
             throw new Error(
                 `${feature} requires child run tracking, which is turned off with \`trackChildRuns: false\`.`,

@@ -134,7 +134,8 @@ export interface InitOptions {
     /**
      * Maximum number of child runs that can be active (`READY`, `RUNNING`, `ABORTING` or `TIMING-OUT`) at once. A call
      * of `Actor.start()`, `Actor.call()`, `Actor.startTask()` or `Actor.callTask()` that would start one more waits
-     * until another one finishes, and throws instead once this run is being aborted.
+     * until another one finishes, and throws instead once this run is being aborted. A finished child run that is
+     * resurrected, e.g. with `resurrect()` on its client from `Actor.childRuns()`, is not counted.
      */
     maxConcurrentChildRuns?: number;
 }
@@ -571,6 +572,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         serviceLocator.setConfiguration(this.configuration);
 
         this.#requestQueueAccess = options.requestQueueAccess ?? 'single';
+        this.#childRunTracker.configure(options);
 
         if (this.isAtHome()) {
             serviceLocator.setEventManager(this.eventManager);
@@ -633,7 +635,6 @@ export class Actor<Data extends Dictionary = Dictionary> {
         });
         log.debug(`Default storages purged`);
 
-        this.#childRunTracker.configure(options);
         await this.#childRunTracker.load();
 
         this.#runPromise = undefined;
@@ -983,8 +984,8 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
     /**
      * Returns a client for each child run started by `Actor.start()`, `Actor.call()`, `Actor.startTask()` or
-     * `Actor.callTask()`, in the order they were started, including the runs started before a migration, reboot or
-     * resurrection of this run.
+     * `Actor.callTask()` after `Actor.init()`, in the order they were recorded, including the runs started before a
+     * migration, reboot or resurrection of this run.
      *
      * ```js
      * const childRuns = await Actor.childRuns();
@@ -2122,8 +2123,8 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
     /**
      * Returns a client for each child run started by `Actor.start()`, `Actor.call()`, `Actor.startTask()` or
-     * `Actor.callTask()`, in the order they were started, including the runs started before a migration, reboot or
-     * resurrection of this run.
+     * `Actor.callTask()` after `Actor.init()`, in the order they were recorded, including the runs started before a
+     * migration, reboot or resurrection of this run.
      *
      * ```js
      * const childRuns = await Actor.childRuns();

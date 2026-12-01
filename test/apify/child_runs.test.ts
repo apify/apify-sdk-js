@@ -1,7 +1,7 @@
 import { setTimeout } from 'node:timers/promises';
 
-import { MemoryStorageBackend } from '@crawlee/core';
-import type { Actor, InitOptions, PlatformEventManager } from 'apify';
+import { KeyValueStore, MemoryStorageBackend } from '@crawlee/core';
+import type { Actor, InitOptions, PlatformEventManager, StartOptions } from 'apify';
 import type { Run as ActorRun } from 'apify-client';
 import { ActorClient, NotFoundError, RunClient, TaskClient } from 'apify-client';
 import type { MockInstance } from 'vitest';
@@ -43,6 +43,9 @@ describe('child run tracking', () => {
         (await actor.openKeyValueStore()).getValue<{ runs: Record<string, any> }>('SDK_CHILD_RUNS');
     const storeRegistry = async (registry: unknown) =>
         (await newActor().openKeyValueStore()).setValue('SDK_CHILD_RUNS', registry);
+    /** Starts a child run in an earlier process of the parent, e.g. before a migration. */
+    const startInEarlierProcess = async (options: StartOptions = {}) =>
+        (await newInitializedActor()).actor.start(actId, input, options);
     const startRuns = (...ids: string[]) => {
         for (const id of ids) startSpy.mockResolvedValueOnce({ ...startedRun, id });
     };
@@ -71,7 +74,7 @@ describe('child run tracking', () => {
 
     describe('recording', () => {
         test.each(['start', 'startTask'] as const)('%s() records the run', async (method) => {
-            const actor = newActor();
+            const { actor } = await newInitializedActor();
 
             expect(await actor[method](actId, input)).toEqual(startedRun);
 
@@ -81,7 +84,7 @@ describe('child run tracking', () => {
         test.each(['call', 'callTask'] as const)(
             '%s() records the run before waiting for it, and then its final status',
             async (method) => {
-                const actor = newActor();
+                const { actor } = await newInitializedActor();
                 let recordedWhileWaiting: unknown;
                 waitForFinishSpy.mockImplementation(async () => {
                     recordedWhileWaiting = (await getRegistry(actor))?.runs[key];
@@ -95,6 +98,17 @@ describe('child run tracking', () => {
                 expect(await getRegistry(actor)).toEqual({ runs: { [key]: { ...recorded, status: 'SUCCEEDED' } } });
             },
         );
+
+        test('a child run started before init() is not recorded and does not open the storage', async () => {
+            const openSpy = vitest.spyOn(KeyValueStore, 'open');
+            const actor = newActor();
+
+            expect(await actor.start(actId, input)).toEqual(startedRun);
+
+            expect(openSpy).not.toBeCalled();
+            await actor.init({ gracefulShutdown: false });
+            expect(await getRegistry(actor)).toBeNull();
+        });
 
         test('call() streams the log of the run and forwards the signal and request timeout like `ActorClient.call`', async () => {
             const { signal } = new AbortController();
@@ -151,8 +165,8 @@ describe('child run tracking', () => {
     });
 
     describe('childRuns()', () => {
-        test('returns a client for each child run, in the order they were started', async () => {
-            const actor = newActor();
+        test('returns a client for each child run, in the order they were recorded', async () => {
+            const { actor } = await newInitializedActor();
             startRuns('first');
             taskStartSpy.mockResolvedValueOnce({ ...startedRun, id: 'second' });
             await actor.start(actId, input);
@@ -169,7 +183,7 @@ describe('child run tracking', () => {
         });
 
         test('returns the child runs recorded before a migration', async () => {
-            await newActor().start(actId, input);
+            await startInEarlierProcess();
 
             const { actor } = await newInitializedActor();
 
@@ -178,7 +192,7 @@ describe('child run tracking', () => {
 
         test('uses the token a run was started with in this process', async () => {
             startRuns('before-migration', 'custom-token');
-            await newActor().start(actId, input);
+            await startInEarlierProcess();
 
             const { actor } = await newInitializedActor();
             await actor.start(actId, input, { token: 'custom-token' });
@@ -228,7 +242,7 @@ describe('child run tracking', () => {
         });
 
         test('aborting the parent aborts a child run recorded before a migration', async () => {
-            await newActor().start(actId, input, { abortWithParent: true });
+            await startInEarlierProcess({ abortWithParent: true });
 
             const { events } = await newInitializedActor();
             await abortParent(events);
@@ -400,13 +414,22 @@ describe('child run tracking', () => {
         test.each(['start', 'call', 'startTask', 'callTask'] as const)(
             '%s() with `abortWithParent` throws with a custom `token`',
             async (method) => {
+                const { actor } = await newInitializedActor();
+
                 await expect(
-                    newActor()[method](actId, input, { token: 'custom-token', abortWithParent: true }),
+                    actor[method](actId, input, { token: 'custom-token', abortWithParent: true }),
                 ).rejects.toThrow(/cannot be combined with `token`/);
                 expect(startSpy).not.toBeCalled();
                 expect(taskStartSpy).not.toBeCalled();
             },
         );
+
+        test('a start with `abortWithParent` throws before init()', async () => {
+            await expect(newActor().start(actId, input, { abortWithParent: true })).rejects.toThrow(
+                /starts in `Actor.init\(\)`/,
+            );
+            expect(startSpy).not.toBeCalled();
+        });
     });
 
     describe.each([
@@ -420,7 +443,6 @@ describe('child run tracking', () => {
         let restartSpy: MockInstance;
 
         beforeEach(() => {
-            process.env[APIFY_ENV_VARS.IS_AT_HOME] = '1';
             process.env[ACTOR_ENV_VARS.RUN_ID] = 'parent-run';
             restartSpy = vitest.spyOn(RunClient.prototype, clientMethod).mockResolvedValue(startedRun);
         });
@@ -430,8 +452,15 @@ describe('child run tracking', () => {
             delete process.env[ACTOR_ENV_VARS.RUN_ID];
         });
 
+        /** Initializes the Actor locally, after which `reboot()` and `metamorph()` act as on the platform. */
+        const newActorAtHome = async () => {
+            const { actor } = await newInitializedActor();
+            process.env[APIFY_ENV_VARS.IS_AT_HOME] = '1';
+            return actor;
+        };
+
         test('waits for a child run start in flight to be recorded', async () => {
-            const actor = newActor();
+            const actor = await newActorAtHome();
             const { startCalled, finishStart } = holdStart();
             let recordedOnRestart: unknown;
             restartSpy.mockImplementation(async () => {
@@ -452,7 +481,7 @@ describe('child run tracking', () => {
 
         test('waits for a child run start in flight for a limited time only', async () => {
             const warningSpy = vitest.spyOn(log, 'warning');
-            const actor = newActor();
+            const actor = await newActorAtHome();
             const { startCalled } = holdStart();
             void actor.start(actId, input);
             await startCalled;
@@ -600,6 +629,28 @@ describe('child run tracking', () => {
             finish('a');
             await vitest.advanceTimersByTimeAsync(11_000);
             expect((await second).id).toBe('b');
+        });
+
+        test('a run whose record is being written counts once', async () => {
+            const { actor } = await newInitializedActor({ maxConcurrentChildRuns: 2 });
+            startRuns('a', 'b');
+            let finishWrite!: () => void;
+            const writeStarted = new Promise<void>((resolve) => {
+                vitest.spyOn(KeyValueStore.prototype, 'setValue').mockImplementationOnce(async () => {
+                    resolve();
+                    return new Promise<void>((resolveWrite) => {
+                        finishWrite = resolveWrite;
+                    });
+                });
+            });
+
+            const first = actor.start(actId, input);
+            await writeStarted;
+            const second = actor.start(actId, input);
+
+            await vitest.waitFor(() => expect(startSpy).toBeCalledTimes(2));
+            finishWrite();
+            expect((await Promise.all([first, second])).map(({ id }) => id)).toEqual(['a', 'b']);
         });
 
         test('waiting starts are admitted in the order in which they arrived', async () => {
