@@ -43,6 +43,7 @@ const checksumRequest = ({ type, id, input }: ChildRunRequest) =>
 
 const CHILD_RUNS_KVS_KEY = 'SDK_CHILD_RUNS';
 const NAME_KEY_PREFIX = 'name:';
+const RUN_NAME_REGEX = /^[a-zA-Z0-9_-]+$/;
 
 // Members this SDK does not know, e.g. written by a newer SDK before a metamorph, are kept.
 const registrySchema = z.looseObject({
@@ -109,6 +110,12 @@ export class ChildRunTracker {
         abortWithParent: boolean,
         start: () => Promise<ActorRun>,
     ): Promise<{ run: ActorRun; resumed: boolean }> {
+        if (!RUN_NAME_REGEX.test(runName)) {
+            throw new Error(
+                `Invalid run name "${runName}". A run name can contain only letters, digits, \`_\` and \`-\`.`,
+            );
+        }
+
         const key = NAME_KEY_PREFIX + runName;
         const checksum = checksumRequest(request);
 
