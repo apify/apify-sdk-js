@@ -135,8 +135,6 @@ export interface InitOptions {
      * Maximum number of child runs that can be active (`READY`, `RUNNING`, `ABORTING` or `TIMING-OUT`) at once. A call
      * of `Actor.start()`, `Actor.call()`, `Actor.startTask()` or `Actor.callTask()` that would start one more waits
      * until another one finishes, and throws instead once this run is being aborted.
-     *
-     * The limit is meant to be static, so pass the same value in every process of this run.
      */
     maxConcurrentChildRuns?: number;
 }
