@@ -31,8 +31,11 @@ if (childSleepSecs !== undefined) {
     assert.equal(run.status, 'ABORTED');
     await Actor.setValue('VERIFIED', true);
 } else {
-    assert.deepEqual(Object.keys(Actor.childRuns), ['child']);
-    assert.equal(Actor.childRuns.child.id, childRunId);
+    const childRuns = await Actor.childRuns();
+    assert.deepEqual(
+        childRuns.map(({ runName, id }) => [runName, id]),
+        [['child', childRunId]],
+    );
 
     const run = await Actor.call(actorId, childInput, { runName: 'child' });
     assert.equal(run.id, childRunId);

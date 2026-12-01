@@ -199,6 +199,17 @@ export interface ChildRunOptions {
     abortWithParent?: boolean;
 }
 
+/**
+ * Client for a child run, as returned by {@apilink Actor.childRuns}. Its properties are a snapshot of the time of
+ * the call.
+ */
+export type ChildRunClient = RunClient & {
+    /** The `runName` of the call that started the run. */
+    readonly runName?: string;
+    /** Whether the run is aborted together with this run. */
+    readonly abortWithParent: boolean;
+};
+
 export interface CallOptions
     extends Omit<ActorCallOptions, 'runTimeoutSecs' | 'maxItems'>, Token, Timeout, ChildRunOptions {}
 export interface StartOptions
@@ -984,18 +995,19 @@ export class Actor<Data extends Dictionary = Dictionary> {
     }
 
     /**
-     * Clients for the child runs started with the `runName` option, keyed by that name, including the runs started
-     * before a migration or resurrection of this run.
+     * Returns a client for each child run started with the `runName` option, in the order they were recorded,
+     * including the runs recorded before a migration or resurrection of this run.
      *
      * ```js
-     * await Actor.childRuns['my-child'].waitForFinish();
+     * const childRuns = await Actor.childRuns();
+     * await childRuns.find((c) => c.runName === 'my-child')?.waitForFinish();
      * ```
      *
      * A run started with a custom `token` uses that token, except for a run started before a migration or
      * resurrection, which uses the default client. The tracked runs are stored in the default key-value store under the
      * `SDK_CHILD_RUNS` key.
      */
-    get childRuns(): Record<string, RunClient> {
+    async childRuns(): Promise<ChildRunClient[]> {
         this.ensureActorInit('childRuns');
         return this.#childRunTracker.getRunClients(this.apifyClient);
     }
@@ -2127,19 +2139,20 @@ export class Actor<Data extends Dictionary = Dictionary> {
     }
 
     /**
-     * Clients for the child runs started with the `runName` option, keyed by that name, including the runs started
-     * before a migration or resurrection of this run.
+     * Returns a client for each child run started with the `runName` option, in the order they were recorded,
+     * including the runs recorded before a migration or resurrection of this run.
      *
      * ```js
-     * await Actor.childRuns['my-child'].waitForFinish();
+     * const childRuns = await Actor.childRuns();
+     * await childRuns.find((c) => c.runName === 'my-child')?.waitForFinish();
      * ```
      *
      * A run started with a custom `token` uses that token, except for a run started before a migration or
      * resurrection, which uses the default client. The tracked runs are stored in the default key-value store under the
      * `SDK_CHILD_RUNS` key.
      */
-    static get childRuns(): Record<string, RunClient> {
-        return Actor.getDefaultInstance().childRuns;
+    static async childRuns(): Promise<ChildRunClient[]> {
+        return Actor.getDefaultInstance().childRuns();
     }
 
     /**

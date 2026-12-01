@@ -135,23 +135,41 @@ describe('child run tracking with `runName`', () => {
 
         await Promise.all([actor.start(actId, input, { runName: 'a' }), actor.start(actId, input, { runName: 'b' })]);
 
-        expect(Object.fromEntries(Object.entries(actor.childRuns).map(([name, { id }]) => [name, id]))).toEqual({
-            a: 'first',
-            b: 'second',
-        });
+        expect((await actor.childRuns()).map((c) => [c.runName, c.id])).toEqual([
+            ['a', 'first'],
+            ['b', 'second'],
+        ]);
     });
 
-    test('childRuns returns a client for the current run under each name', async () => {
+    test('childRuns() returns a client for the run that replaced one that no longer exists', async () => {
         const actor = newActor();
         await actor.start(actId, input, { runName });
         getSpy.mockResolvedValue(undefined);
         startSpy.mockResolvedValueOnce({ ...startedRun, id: 'replacement-run' });
         await actor.start(actId, input, { runName });
 
-        const runClient = actor.childRuns[runName];
+        const [runClient] = await actor.childRuns();
 
         expect(runClient.id).toBe('replacement-run');
         expect(await runClient.waitForFinish()).toEqual(finishedRun);
+    });
+
+    test('childRuns() returns a client for each recorded run, with its run name and `abortWithParent`', async () => {
+        const actor = newActor();
+        startSpy.mockResolvedValueOnce({ ...startedRun, id: 'first' }).mockResolvedValueOnce({
+            ...startedRun,
+            id: 'second',
+        });
+        await actor.start(actId, input, { runName: 'a' });
+        await actor.start(actId, input, { runName: 'b', abortWithParent: true });
+
+        const childRuns = await actor.childRuns();
+
+        expect(childRuns.map((c) => [c.id, c.runName, c.abortWithParent])).toEqual([
+            ['first', 'a', false],
+            ['second', 'b', true],
+        ]);
+        expect(childRuns[0]).toBeInstanceOf(RunClient);
     });
 
     test('init() loads the child runs tracked before a migration', async () => {
@@ -160,8 +178,7 @@ describe('child run tracking with `runName`', () => {
         const actor = newActor();
         await actor.init();
 
-        expect(Object.keys(actor.childRuns)).toEqual([runName]);
-        expect(actor.childRuns[runName].id).toBe(startedRun.id);
+        expect((await actor.childRuns()).map((c) => [c.runName, c.id])).toEqual([[runName, startedRun.id]]);
     });
 
     test('init() throws when the stored child run registry is malformed', async () => {
@@ -181,23 +198,28 @@ describe('child run tracking with `runName`', () => {
         await actor.start(actId, input, { runName });
 
         expect(await getRegistry(actor)).toEqual({ ...unknown, runs: { ...unknown.runs, [key]: stored } });
+        expect((await actor.childRuns()).map((c) => [c.runName, c.id])).toEqual([
+            [undefined, 'other-run'],
+            [runName, startedRun.id],
+        ]);
     });
 
-    test('childRuns uses the token a run was started with in this process', async () => {
+    test('childRuns() uses the token a run was started with in this process', async () => {
         await newActor().start(actId, input, { runName: 'before-migration' });
 
         const actor = newActor();
         await actor.init();
         await actor.start(actId, input, { runName: 'custom-token', token: 'custom-token' });
 
-        expect(actor.childRuns['before-migration'].apifyClient).toBe(actor.apifyClient);
-        expect(actor.childRuns['custom-token'].apifyClient.token).toBe('custom-token');
+        const [beforeMigration, customToken] = await actor.childRuns();
+        expect(beforeMigration.apifyClient).toBe(actor.apifyClient);
+        expect(customToken.apifyClient.token).toBe('custom-token');
     });
 
-    test('childRuns warns when accessed before init()', () => {
+    test('childRuns() warns when called before init()', async () => {
         const warningSpy = vitest.spyOn(log, 'warning');
 
-        expect(newActor().childRuns).toEqual({});
+        expect(await newActor().childRuns()).toEqual([]);
         expect(warningSpy).toHaveBeenCalledWith(expect.stringContaining('Actor.init()'));
     });
 

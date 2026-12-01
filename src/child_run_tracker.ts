@@ -11,6 +11,7 @@ import log from '@apify/log';
 import { addTimeoutToPromise } from '@apify/timeout';
 
 import { ReentrantAsyncLock } from './utils.js';
+import type { ChildRunClient } from './actor.js';
 import type { ApifyClient } from './index.js';
 
 export interface ChildRunRequest {
@@ -160,17 +161,21 @@ export class ChildRunTracker {
     }
 
     /**
-     * Returns a `RunClient` for the run recorded under each name loaded so far. The client is the one the run was last
-     * started or returned with in this process, or `defaultClient` (e.g. for a run recorded before a migration).
+     * Returns a client for every recorded run, in recording order. The client is the one the run was last started or
+     * returned with in this process, or `defaultClient` (e.g. for a run recorded before a migration).
      */
-    getRunClients(defaultClient: ApifyClient): Record<string, RunClient> {
-        return Object.fromEntries(
-            Object.entries(this.registry.runs)
-                .filter(([key]) => key.startsWith(NAME_KEY_PREFIX))
-                .map(([key, { runId }]) => [
-                    key.slice(NAME_KEY_PREFIX.length),
-                    (this.clients.get(key) ?? defaultClient).run(runId),
-                ]),
+    async getRunClients(defaultClient: ApifyClient): Promise<ChildRunClient[]> {
+        const { runs } = await this.load();
+
+        return Object.entries(runs).map(
+            ([key, { runId, abortWithParent }]) =>
+                Object.defineProperties((this.clients.get(key) ?? defaultClient).run(runId), {
+                    runName: {
+                        value: key.startsWith(NAME_KEY_PREFIX) ? key.slice(NAME_KEY_PREFIX.length) : undefined,
+                        enumerable: true,
+                    },
+                    abortWithParent: { value: abortWithParent, enumerable: true },
+                }) as ChildRunClient,
         );
     }
 
