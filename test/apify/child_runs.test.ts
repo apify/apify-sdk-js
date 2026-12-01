@@ -611,6 +611,37 @@ describe('child run tracking with `runName`', () => {
             expect(abortedRunIds()).toEqual([startedRun.id]);
         });
 
+        test.each([
+            ['exit() with a non-zero exit code', async (actor: Actor) => actor.exit({ exit: false, exitCode: 2 })],
+            ['fail()', async (actor: Actor) => actor.fail({ exit: false })],
+        ])('%s aborts the child runs started with `abortWithParent`', async (_, exit) => {
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, input, { runName, abortWithParent: true });
+
+            await exit(actor);
+
+            expect(abortedRunIds()).toEqual([startedRun.id]);
+        });
+
+        test('exit() with a zero exit code does not abort the child runs', async () => {
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, input, { runName, abortWithParent: true });
+
+            await actor.exit({ exit: false });
+
+            expect(abortSpy).not.toBeCalled();
+        });
+
+        test('a child run is aborted only once, when the parent is aborted and fails', async () => {
+            const { actor, events } = await newInitializedActor();
+            await actor.start(actId, input, { runName, abortWithParent: true });
+
+            await abortParent(events);
+            await actor.fail({ exit: false });
+
+            expect(abortSpy).toBeCalledTimes(1);
+        });
+
         test('the child runs are waited for to be aborted for a limited time only', async () => {
             const warningSpy = vitest.spyOn(log, 'warning');
             const { actor, events } = await newInitializedActor();

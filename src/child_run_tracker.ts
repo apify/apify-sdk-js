@@ -124,8 +124,8 @@ export class ChildRunTracker {
     private clients = new Map<string, ApifyClient>();
     private lastWrite: Promise<void> = Promise.resolve();
     private locks = new Map<string, ReentrantAsyncLock>();
-    /** Set once this run is being gracefully aborted, after which no run with `abortWithParent` is started. */
-    private isParentAborting = false;
+    /** Set once this run starts aborting its child runs, after which no run with `abortWithParent` is started. */
+    private aborting?: Promise<void>;
 
     /**
      * Returns the child run recorded under `runName` in whatever status it is in. Starts a new one using `start` and
@@ -150,7 +150,7 @@ export class ChildRunTracker {
         const checksum = checksumRequest(request, runName);
 
         return this.getLock(key).runExclusive(async () => {
-            if (abortWithParent && this.isParentAborting) {
+            if (abortWithParent && this.aborting) {
                 throw new Error(
                     `Child run "${runName}" with \`abortWithParent\` was not started, because this run is being aborted.`,
                 );
@@ -226,38 +226,44 @@ export class ChildRunTracker {
     }
 
     /**
-     * Gracefully aborts each recorded run with `abortWithParent`, and makes any later start with `abortWithParent`
-     * throw. A start in flight is waited for, so the run it starts is aborted too. Resolves after
+     * Gracefully aborts each recorded run with `abortWithParent`, once, and makes any later start with
+     * `abortWithParent` throw. A start in flight is waited for, so the run it starts is aborted too. Resolves after
      * {@link ABORT_WITH_PARENT_TIMEOUT_MILLIS} at the latest, leaving the aborts still in progress to go on.
      */
     async abortRunsWithParent(defaultClient: ApifyClient) {
-        this.isParentAborting = true;
-        const { runs } = await this.load();
-        const keys = new Set([...Object.keys(runs), ...this.locks.keys()]);
+        this.aborting ??= this.abortMarkedRuns(defaultClient);
+        await this.aborting;
+    }
 
-        const aborts = Promise.all(
-            [...keys].map(async (key) =>
-                this.getLock(key).runExclusive(async () => {
-                    const recorded = this.registry.runs[key];
-                    if (!recorded?.abortWithParent) return;
+    private async abortMarkedRuns(defaultClient: ApifyClient) {
+        const aborts = (async () => {
+            const { runs } = await this.load();
+            const keys = new Set([...Object.keys(runs), ...this.locks.keys()]);
 
-                    const { runId } = recorded;
-                    try {
-                        const run = await (this.clients.get(key) ?? defaultClient)
-                            .run(runId)
-                            .abort({ gracefully: true });
-                        if (ABORTED_STATUSES.includes(run.status)) {
-                            log.info('Aborted child run with the parent', { runId });
+            await Promise.all(
+                [...keys].map(async (key) =>
+                    this.getLock(key).runExclusive(async () => {
+                        const recorded = this.registry.runs[key];
+                        if (!recorded?.abortWithParent) return;
+
+                        const { runId } = recorded;
+                        try {
+                            const run = await (this.clients.get(key) ?? defaultClient)
+                                .run(runId)
+                                .abort({ gracefully: true });
+                            if (ABORTED_STATUSES.includes(run.status)) {
+                                log.info('Aborted child run with the parent', { runId });
+                            }
+                        } catch (error) {
+                            if (error instanceof NotFoundError) return;
+                            log.exception(error as Error, 'Failed to abort child run', { runId });
                         }
-                    } catch (error) {
-                        if (error instanceof NotFoundError) return;
-                        log.exception(error as Error, 'Failed to abort child run', { runId });
-                    }
-                }),
-            ),
-        );
+                    }),
+                ),
+            );
+        })();
 
-        // `Actor.exit()` waits for this listener without a timeout of its own.
+        // `Actor.exit()` waits for this without a timeout of its own.
         await addTimeoutToPromise(
             async () => aborts,
             ABORT_WITH_PARENT_TIMEOUT_MILLIS,

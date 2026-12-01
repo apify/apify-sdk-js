@@ -188,7 +188,9 @@ export interface ChildRunOptions {
      */
     runName?: string;
     /**
-     * Gracefully abort the child run when this run is gracefully aborted. Requires `runName`.
+     * Gracefully abort the child run when this run is gracefully aborted, or when it exits with a non-zero exit code
+     * (`Actor.fail()`, `Actor.exit()` with a non-zero `exitCode`, or an error thrown in `Actor.main()`). Requires
+     * `runName`.
      *
      * A call under a `runName` that is already recorded replaces the recorded value, unless the option is left out.
      * Once this run is being aborted, a call with this option throws instead of starting or returning a run. A hard
@@ -405,7 +407,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
     #actorPromise?: Promise<ActorResource | undefined>;
 
-    /** Aborts the child runs started with `abortWithParent` on the `aborting` event. */
+    /** Aborts the child runs started with `abortWithParent` on the `aborting` event, or on a non-zero exit. */
     readonly #abortChildRunsWithParent = async () => this.#childRunTracker.abortRunsWithParent(this.apifyClient);
 
     /** How Apify platform request queues are consumed; set from {@link InitOptions.requestQueueAccess}. */
@@ -684,6 +686,10 @@ export class Actor<Data extends Dictionary = Dictionary> {
         }
         if (this.#gracefulShutdownHandlers.migrating) {
             this.off(ACTOR_EVENT_NAMES.MIGRATING, this.#gracefulShutdownHandlers.migrating);
+        }
+
+        if (options.exitCode !== EXIT_CODES.SUCCESS) {
+            await this.#abortChildRunsWithParent();
         }
 
         // Writes the charged event counts one last time, so that a resurrected run continues from them.
