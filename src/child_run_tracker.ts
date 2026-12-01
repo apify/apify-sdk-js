@@ -71,6 +71,7 @@ const checksumRequest = ({ type, id, input, contentType, options }: ChildRunRequ
 };
 
 const CHILD_RUNS_KVS_KEY = 'SDK_CHILD_RUNS';
+const RUN_KEY_PREFIX = 'run:';
 const NAME_KEY_PREFIX = 'name:';
 const RUN_NAME_REGEX = /^[a-zA-Z0-9_-]+$/;
 
@@ -196,10 +197,23 @@ export class ChildRunTracker {
     }
 
     /**
-     * Records the latest observed status of the run recorded under `runName`.
+     * Starts a child run without a run name using `start`, and records it under its ID.
      */
-    async update(runName: string, run: ActorRun) {
-        const key = NAME_KEY_PREFIX + runName;
+    async startChildRun(client: ApifyClient, start: () => Promise<ActorRun>): Promise<ActorRun> {
+        await this.load();
+
+        const run = await start();
+        const key = RUN_KEY_PREFIX + run.id;
+        await this.record(key, { runId: run.id, status: run.status, abortWithParent: false });
+        this.clients.set(key, client);
+        return run;
+    }
+
+    /**
+     * Records the latest observed status of the run started with `runName`, or without a run name.
+     */
+    async update(runName: string | undefined, run: ActorRun) {
+        const key = runName === undefined ? RUN_KEY_PREFIX + run.id : NAME_KEY_PREFIX + runName;
         const recorded = (await this.load()).runs[key];
 
         if (recorded?.runId !== run.id) return;

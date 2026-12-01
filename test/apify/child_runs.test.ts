@@ -61,14 +61,38 @@ describe('child run tracking with `runName`', () => {
         getStreamedLogSpy = vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
     });
 
-    test('start() without a run name does not track the run', async () => {
-        const actor = newActor();
+    test.each(['start', 'startTask'] as const)(
+        '%s() without a run name records the run under its ID',
+        async (method) => {
+            const actor = newActor();
 
-        await actor.start(actId, input);
+            const run = await actor[method](actId, input);
 
-        expect(startSpy).toBeCalledTimes(1);
-        expect(await getRegistry(actor)).toBeNull();
-    });
+            expect(run).toEqual(startedRun);
+            expect(await getRegistry(actor)).toEqual({
+                runs: { [`run:${startedRun.id}`]: { runId: startedRun.id, status: 'RUNNING', abortWithParent: false } },
+            });
+        },
+    );
+
+    test.each(['call', 'callTask'] as const)(
+        '%s() without a run name records the run before waiting for it',
+        async (method) => {
+            const actor = newActor();
+            let recordedWhileWaiting: unknown;
+            waitForFinishSpy.mockImplementation(async () => {
+                recordedWhileWaiting = (await getRegistry(actor))?.runs[`run:${startedRun.id}`];
+                return finishedRun;
+            });
+
+            const run = await actor[method](actId, input, { waitSecs: 10 });
+
+            expect(run).toEqual(finishedRun);
+            expect(recordedWhileWaiting).toEqual({ runId: startedRun.id, status: 'RUNNING', abortWithParent: false });
+            expect(waitForFinishSpy).toBeCalledWith({ waitSecs: 10, timeoutSecs: 'noTimeout' });
+            expect((await getRegistry(actor))!.runs[`run:${startedRun.id}`].status).toBe('SUCCEEDED');
+        },
+    );
 
     test('start() starts a new run and tracks it', async () => {
         const actor = newActor();
@@ -167,12 +191,15 @@ describe('child run tracking with `runName`', () => {
         });
         await actor.start(actId, input, { runName: 'a' });
         await actor.start(actId, input, { runName: 'b', abortWithParent: true });
+        startSpy.mockResolvedValueOnce({ ...startedRun, id: 'third' });
+        await actor.start(actId, input);
 
         const childRuns = await actor.childRuns();
 
         expect(childRuns.map((c) => [c.id, c.runName, c.abortWithParent])).toEqual([
             ['first', 'a', false],
             ['second', 'b', true],
+            ['third', undefined, false],
         ]);
         expect(childRuns[0]).toBeInstanceOf(RunClient);
     });
@@ -353,13 +380,10 @@ describe('child run tracking with `runName`', () => {
         expect(streamedLog.stop).toBeCalledTimes(1);
     });
 
-    test('call() without a run name uses `ActorClient.call`', async () => {
-        const callSpy = vitest.spyOn(ActorClient.prototype, 'call').mockResolvedValue(finishedRun);
-
+    test('call() without a run name streams the log of the run from the start', async () => {
         await newActor().call(actId, input);
 
-        expect(callSpy).toBeCalledTimes(1);
-        expect(startSpy).not.toBeCalled();
+        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, fromStart: true });
     });
 
     test('startTask() returns the tracked run instead of starting a new one', async () => {

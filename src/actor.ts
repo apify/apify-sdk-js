@@ -210,7 +210,7 @@ export interface ChildRunOptions {
  * the call.
  */
 export type ChildRunClient = RunClient & {
-    /** The `runName` of the call that started the run. */
+    /** The `runName` of the call that started the run, if it had one. */
     readonly runName?: string;
     /** Whether the run is aborted together with this run. */
     readonly abortWithParent: boolean;
@@ -834,17 +834,19 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
         if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (runName === undefined) return client.actor(actorId).call(input, { ...rest, runTimeoutSecs });
-
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
         const startOptions = { ...otherOptions, runTimeoutSecs, timeoutSecs, signal };
-        const { run, resumed } = await this.#childRunTracker.startOrResumeChildRun(
-            client,
-            runName,
-            { type: 'actor', id: actorId, input, contentType: rest.contentType, options: rest },
-            abortWithParent,
-            async () => client.actor(actorId).start(input, startOptions),
-        );
+        const start = async () => client.actor(actorId).start(input, startOptions);
+        const { run, resumed } =
+            runName === undefined
+                ? { run: await this.#childRunTracker.startChildRun(client, start), resumed: false }
+                : await this.#childRunTracker.startOrResumeChildRun(
+                      client,
+                      runName,
+                      { type: 'actor', id: actorId, input, contentType: rest.contentType, options: rest },
+                      abortWithParent,
+                      start,
+                  );
 
         // The earlier part of a resumed run's log was already redirected before the migration.
         const streamedLog = await client.run(run.id).getStreamedLog({ toLog: log, fromStart: !resumed, signal });
@@ -888,15 +890,17 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
         if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (runName === undefined) return client.actor(actorId).start(input, { ...rest, runTimeoutSecs });
-
         const startOptions = { ...rest, runTimeoutSecs };
+        const start = async () => client.actor(actorId).start(input, startOptions);
+
+        if (runName === undefined) return this.#childRunTracker.startChildRun(client, start);
+
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
             { type: 'actor', id: actorId, input, contentType: rest.contentType, options: rest },
             abortWithParent,
-            async () => client.actor(actorId).start(input, startOptions),
+            start,
         );
         return run;
     }
@@ -988,25 +992,30 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
         if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (runName === undefined) return client.task(taskId).call(input, { ...rest, runTimeoutSecs });
-
         const { waitSecs, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
         const startOptions = { ...otherOptions, runTimeoutSecs, timeoutSecs, signal };
-        const { run } = await this.#childRunTracker.startOrResumeChildRun(
-            client,
-            runName,
-            { type: 'task', id: taskId, input, options: rest },
-            abortWithParent,
-            async () => client.task(taskId).start(input, startOptions),
-        );
+        const start = async () => client.task(taskId).start(input, startOptions);
+        const run =
+            runName === undefined
+                ? await this.#childRunTracker.startChildRun(client, start)
+                : (
+                      await this.#childRunTracker.startOrResumeChildRun(
+                          client,
+                          runName,
+                          { type: 'task', id: taskId, input, options: rest },
+                          abortWithParent,
+                          start,
+                      )
+                  ).run;
         const finishedRun = await client.run(run.id).waitForFinish({ waitSecs, timeoutSecs, signal });
         await this.#childRunTracker.update(runName, finishedRun);
         return finishedRun;
     }
 
     /**
-     * Returns a client for each child run started with the `runName` option, in the order they were recorded,
-     * including the runs recorded before a migration or resurrection of this run.
+     * Returns a client for each child run started by `Actor.start()`, `Actor.call()`, `Actor.startTask()` or
+     * `Actor.callTask()`, in the order they were recorded, including the runs recorded before a migration or
+     * resurrection of this run.
      *
      * ```js
      * const childRuns = await Actor.childRuns();
@@ -1052,15 +1061,17 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
         if (abortWithParent && runName === undefined) throw new Error('`abortWithParent` requires `runName`.');
 
-        if (runName === undefined) return client.task(taskId).start(input, { ...rest, runTimeoutSecs });
-
         const startOptions = { ...rest, runTimeoutSecs };
+        const start = async () => client.task(taskId).start(input, startOptions);
+
+        if (runName === undefined) return this.#childRunTracker.startChildRun(client, start);
+
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
             { type: 'task', id: taskId, input, options: rest },
             abortWithParent,
-            async () => client.task(taskId).start(input, startOptions),
+            start,
         );
         return run;
     }
@@ -2149,8 +2160,9 @@ export class Actor<Data extends Dictionary = Dictionary> {
     }
 
     /**
-     * Returns a client for each child run started with the `runName` option, in the order they were recorded,
-     * including the runs recorded before a migration or resurrection of this run.
+     * Returns a client for each child run started by `Actor.start()`, `Actor.call()`, `Actor.startTask()` or
+     * `Actor.callTask()`, in the order they were recorded, including the runs recorded before a migration or
+     * resurrection of this run.
      *
      * ```js
      * const childRuns = await Actor.childRuns();
