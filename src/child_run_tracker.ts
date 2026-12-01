@@ -1,82 +1,36 @@
-import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { KeyValueStore, withDirectStorageAccess } from '@crawlee/core';
-import { sleep } from '@crawlee/utils';
-import type { Run as ActorRun, RunClient } from 'apify-client';
+import type { Run as ActorRun } from 'apify-client';
 import { NotFoundError } from 'apify-client';
 import { z } from 'zod';
 
 import log from '@apify/log';
 import { addTimeoutToPromise } from '@apify/timeout';
 
-import { ReentrantAsyncLock } from './utils.js';
+import type { ChildRunClient } from './actor.js';
 import type { ApifyClient } from './index.js';
 
-export interface TrackedChildRun {
-    runId: string;
-    status: ActorRun['status'];
-    /** Identifies the Actor / task and input the run was started with. */
-    checksum: string;
-    /** Whether the run is aborted when this run is gracefully aborted. */
-    abortWithParent: boolean;
-}
+const CHILD_RUNS_KVS_KEY = 'SDK_CHILD_RUNS';
+const RUN_KEY_PREFIX = 'run:';
 
-export interface ChildRunRequest {
-    type: 'actor' | 'task';
-    id: string;
-    input?: unknown;
-}
+// Members this SDK does not know, e.g. written by a newer SDK before a metamorph, are kept.
+const registrySchema = z.looseObject({
+    runs: z.record(
+        z.string(),
+        z.looseObject({
+            runId: z.string(),
+            /** Last status observed by this run. It can be out of date. */
+            status: z.string(),
+            abortWithParent: z.boolean(),
+        }),
+    ),
+});
 
-const sortKeys = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(sortKeys);
-    if (value === null || typeof value !== 'object') return value;
+type ChildRunRegistry = z.infer<typeof registrySchema>;
+type ChildRunRecord = ChildRunRegistry['runs'][string];
 
-    return Object.fromEntries(
-        Object.entries(value)
-            .sort(([a], [b]) => Number(a > b) - Number(a < b))
-            .map(([key, nested]) => [key, sortKeys(nested)]),
-    );
-};
-
-// Hashes the JSON form that `apify-client` sends (`Date` -> ISO string, `URL` -> href, functions -> source),
-// not the objects' own keys.
-const toSentJson = (value: unknown) =>
-    JSON.parse(JSON.stringify(value, (_key, nested) => (typeof nested === 'function' ? nested.toString() : nested)));
-
-const checksumRequest = ({ type, id, input }: ChildRunRequest) =>
-    createHash('sha256')
-        .update(JSON.stringify(sortKeys(toSentJson({ type, id, input }))))
-        .digest('hex');
-
-const CHILD_RUNS_KVS_KEY = 'APIFY_ACTOR_CHILD_RUNS';
-
-const trackedRunsSchema = z.record(
-    z.string(),
-    z.object({
-        runId: z.string(),
-        status: z.string(),
-        checksum: z.string(),
-        abortWithParent: z.boolean().default(false),
-    }),
-);
-
-/** How many times a tracked run that the API reports as missing is looked up again before it counts as gone. */
-const NOT_FOUND_RETRIES = 12;
-const NOT_FOUND_RETRY_INTERVAL_MILLIS = 250;
-
-/**
- * Fetches a tracked run, retrying a 404 for a few seconds. A run started moments ago (e.g. by a concurrent call or
- * right before a migration) may not be on every API replica yet, and treating it as gone would start a duplicate.
- */
-const getTrackedRun = async (runClient: RunClient) => {
-    let run = await runClient.get();
-    for (let retry = 0; !run && retry < NOT_FOUND_RETRIES; retry++) {
-        await sleep(NOT_FOUND_RETRY_INTERVAL_MILLIS);
-        run = await runClient.get();
-    }
-    return run;
-};
-
+const ACTIVE_STATUSES = ['READY', 'RUNNING', 'ABORTING', 'TIMING-OUT'];
 const ABORTED_STATUSES = ['ABORTING', 'ABORTED'];
 
 /**
@@ -85,192 +39,181 @@ const ABORTED_STATUSES = ['ABORTING', 'ABORTED'];
  */
 export const ABORT_WITH_PARENT_TIMEOUT_MILLIS = 10_000;
 
+/** How long `waitForStartsInFlight()` waits for the started runs to be recorded. */
+export const STARTS_IN_FLIGHT_TIMEOUT_MILLIS = 10_000;
+
+/** Number of recorded runs above which a warning about the size of the registry is logged, once per process. */
+export const EXCESSIVE_CHILD_RUNS_THRESHOLD = 50;
+
+/** How old a recorded active status can be before the concurrency limit fetches the run again. */
+const STATUS_MAX_AGE_MILLIS = 10_000;
+
+/** How often a start waiting for a concurrency slot counts the active runs again. */
+const CONCURRENCY_POLL_INTERVAL_MILLIS = 1_000;
+
+export interface ChildRunTrackerOptions {
+    trackChildRuns?: boolean;
+    disableExcessiveChildRunWarning?: boolean;
+    maxConcurrentChildRuns?: number;
+}
+
+/**
+ * Records every child run of this run in the default key-value store, so that it can be listed, aborted together with
+ * this run and counted against the concurrency limit, also after a migration, reboot or resurrection of this run.
+ */
 export class ChildRunTracker {
-    private trackedRuns: Record<string, TrackedChildRun> = {};
+    private enabled = true;
+    private warnOnExcessiveRuns = true;
+    private warnedExcessiveRuns = false;
+    private maxConcurrentRuns?: number;
+
+    private registry: ChildRunRegistry = { runs: {} };
     private loading?: Promise<void>;
-    /** Client each name was last started or resumed with in this process, so a custom `token` is kept. */
-    private clients = new Map<string, ApifyClient>();
     private lastWrite: Promise<void> = Promise.resolve();
-    private locks = new Map<string, ReentrantAsyncLock>();
-    /** Set once this run is being gracefully aborted, after which no run with `abortWithParent` is started. */
-    private isParentAborting = false;
+    /** Client each run was started with in this process, so that a custom `token` is kept. */
+    private clients = new Map<string, ApifyClient>();
+    /** When the status of each record was last returned by the API, in this process. */
+    private observedAt = new Map<string, number>();
+    /** Starts whose runs are not recorded yet. */
+    private startsInFlight = new Set<Promise<ActorRun>>();
+    /** Admits the starts waiting for a concurrency slot one at a time, in the order in which they arrived. */
+    private admission: Promise<void> = Promise.resolve();
+    /** Starts admitted by the concurrency limit whose runs are not recorded yet. */
+    private admittedStarts = 0;
+    /** Set once this run starts aborting its child runs, after which no run with `abortWithParent` is started. */
+    private aborting?: Promise<void>;
+
+    constructor(private readonly defaultClient: ApifyClient) {}
 
     /**
-     * Returns the child run tracked under `runName` in whatever status it is in. Starts a new one using `start` and
-     * tracks it under `runName` if there is none, or if the tracked one no longer exists. Throws if the run tracked under
-     * `runName` was started for a different Actor / task or input. `abortWithParent` replaces the tracked value.
+     * Applies the options of `Actor.init()`, before the registry is loaded.
      */
-    async startOrResumeChildRun(
-        client: ApifyClient,
-        runName: string,
-        request: ChildRunRequest,
-        abortWithParent: boolean,
-        start: () => Promise<ActorRun>,
-    ): Promise<{ run: ActorRun; resumed: boolean }> {
-        return this.getLock(runName).runExclusive(async () => {
-            if (abortWithParent && this.isParentAborting) {
+    configure({
+        trackChildRuns = true,
+        disableExcessiveChildRunWarning = false,
+        maxConcurrentChildRuns,
+    }: ChildRunTrackerOptions) {
+        this.enabled = trackChildRuns;
+        this.warnOnExcessiveRuns = !disableExcessiveChildRunWarning;
+
+        if (maxConcurrentChildRuns != null) {
+            this.assertEnabled('`maxConcurrentChildRuns`');
+            if (!Number.isInteger(maxConcurrentChildRuns) || maxConcurrentChildRuns < 1) {
+                throw new Error('`maxConcurrentChildRuns` must be a positive integer.');
+            }
+            this.maxConcurrentRuns = maxConcurrentChildRuns;
+        }
+    }
+
+    /**
+     * Starts a child run using `start`, and records it before returning it. Waits for a slot first, if the concurrency
+     * limit is set.
+     */
+    async startChildRun(client: ApifyClient, abortWithParent: boolean, start: () => Promise<ActorRun>) {
+        if (abortWithParent) this.assertEnabled('`abortWithParent`');
+        if (!this.enabled) return start();
+
+        await this.load();
+        const releaseSlot = await this.acquireSlot();
+
+        try {
+            if (abortWithParent && this.aborting) {
                 throw new Error(
-                    `Child run "${runName}" with \`abortWithParent\` was not started, because this run is being aborted.`,
+                    'A child run with `abortWithParent` was not started, because this run is being aborted.',
                 );
             }
 
-            const tracked = await this.get(runName);
+            const starting = (async () => {
+                const run = await start();
+                const key = RUN_KEY_PREFIX + run.id;
+                this.clients.set(key, client);
+                await this.record(key, { runId: run.id, status: run.status, abortWithParent });
+                return run;
+            })();
 
-            if (tracked && tracked.checksum !== checksumRequest(request)) {
-                throw new Error(
-                    `The run name "${runName}" was already used for a different Actor, task or input. Use a unique \`runName\` for each child run.`,
-                );
+            this.startsInFlight.add(starting);
+            try {
+                return await starting;
+            } finally {
+                this.startsInFlight.delete(starting);
             }
-
-            const trackedRun = tracked ? await getTrackedRun(client.run(tracked.runId)) : undefined;
-
-            if (trackedRun) {
-                if (tracked!.abortWithParent !== abortWithParent) {
-                    tracked!.abortWithParent = abortWithParent;
-                    await this.persist();
-                }
-                await this.update(runName, trackedRun);
-                this.clients.set(runName, client);
-                return { run: trackedRun, resumed: true };
-            }
-
-            if (tracked) {
-                log.warning(`Child run "${runName}" no longer exists, starting a new run in its place`, {
-                    runId: tracked.runId,
-                });
-            }
-
-            const run = await start();
-            await this.track(runName, run, request, abortWithParent);
-            this.clients.set(runName, client);
-            return { run, resumed: false };
-        });
+        } finally {
+            releaseSlot();
+        }
     }
 
     /**
-     * Tracks `run` as the run under `runName`, in place of any run tracked under it before.
+     * Records the latest observed status of a child run.
      */
-    async track(runName: string, run: ActorRun, request: ChildRunRequest, abortWithParent: boolean) {
-        const trackedRuns = await this.load();
+    async update(run: ActorRun) {
+        if (!this.enabled) return;
 
-        trackedRuns[runName] = {
-            runId: run.id,
-            status: run.status,
-            checksum: checksumRequest(request),
-            abortWithParent,
-        };
-
-        await this.persist();
+        const key = RUN_KEY_PREFIX + run.id;
+        const recorded = (await this.load()).runs[key];
+        if (recorded) await this.record(key, { ...recorded, status: run.status });
     }
 
     /**
-     * Records the latest observed state of the run tracked under `runName`.
+     * Returns a client for every recorded run, in recording order. The client is the one the run was started with in
+     * this process, or the default one (e.g. for a run recorded before a migration).
      */
-    async update(runName: string, run: ActorRun) {
-        const trackedRuns = await this.load();
-        const tracked = trackedRuns[runName];
+    async getRunClients(): Promise<ChildRunClient[]> {
+        this.assertEnabled('`Actor.childRuns()`');
+        const { runs } = await this.load();
 
-        if (tracked?.runId !== run.id || tracked.status === run.status) return;
-
-        tracked.status = run.status;
-        await this.persist();
-    }
-
-    /**
-     * Returns the run tracked under `runName`, if there is one.
-     */
-    async get(runName: string) {
-        const trackedRuns = await this.load();
-        return trackedRuns[runName];
-    }
-
-    /**
-     * Returns a `RunClient` for the current run under each name loaded so far. The client is the one the name was
-     * last started or resumed with in this process, or `defaultClient` (e.g. for a run tracked before a migration).
-     */
-    getRunClients(defaultClient: ApifyClient): Record<string, RunClient> {
-        return Object.fromEntries(
-            Object.entries(this.trackedRuns).map(([runName, { runId }]) => [
-                runName,
-                (this.clients.get(runName) ?? defaultClient).run(runId),
-            ]),
+        return Object.entries(runs).map(
+            ([key, { runId, abortWithParent }]) =>
+                Object.defineProperty(this.clientFor(key).run(runId), 'abortWithParent', {
+                    value: abortWithParent,
+                    enumerable: true,
+                }) as ChildRunClient,
         );
     }
 
     /**
-     * Gracefully aborts the current run under each name tracked with `abortWithParent`, and makes any later start with
-     * `abortWithParent` throw. A start in flight is waited for, so the run it starts is aborted too. Resolves after
-     * {@link ABORT_WITH_PARENT_TIMEOUT_MILLIS} at the latest, leaving the aborts still in progress to go on.
+     * Gracefully aborts each recorded run with `abortWithParent` and an active recorded status, once, and makes any
+     * later start with `abortWithParent` throw. The starts in flight are waited for, so the runs they start are
+     * aborted too. Resolves after {@link ABORT_WITH_PARENT_TIMEOUT_MILLIS} at the latest, leaving the aborts still in
+     * progress to go on.
      */
-    async abortRunsWithParent(defaultClient: ApifyClient) {
-        this.isParentAborting = true;
-        const trackedRuns = await this.load();
-        const runNames = new Set([...Object.keys(trackedRuns), ...this.locks.keys()]);
+    async abortRunsWithParent() {
+        if (!this.enabled) return;
 
-        const aborts = Promise.all(
-            [...runNames].map(async (runName) =>
-                this.getLock(runName).runExclusive(async () => {
-                    const tracked = await this.get(runName);
-                    if (!tracked?.abortWithParent) return;
+        this.aborting ??= this.abortMarkedRuns();
+        await this.aborting;
+    }
 
-                    try {
-                        const run = await (this.clients.get(runName) ?? defaultClient)
-                            .run(tracked.runId)
-                            .abort({ gracefully: true });
-                        if (ABORTED_STATUSES.includes(run.status)) {
-                            log.info(`Aborted child run "${runName}" with the parent`, { runId: run.id });
-                        }
-                    } catch (error) {
-                        if (error instanceof NotFoundError) return;
-                        log.exception(error as Error, `Failed to abort child run "${runName}"`, {
-                            runId: tracked.runId,
-                        });
-                    }
-                }),
-            ),
-        );
+    /**
+     * Waits for the starts in flight to be recorded, for {@link STARTS_IN_FLIGHT_TIMEOUT_MILLIS} at most.
+     */
+    async waitForStartsInFlight() {
+        if (this.startsInFlight.size === 0) return;
 
-        // `Actor.exit()` waits for this listener without a timeout of its own.
         await addTimeoutToPromise(
-            async () => aborts,
-            ABORT_WITH_PARENT_TIMEOUT_MILLIS,
-            `Aborting the child runs with the parent timed out after ${ABORT_WITH_PARENT_TIMEOUT_MILLIS / 1000}s`,
+            async () => Promise.allSettled([...this.startsInFlight]),
+            STARTS_IN_FLIGHT_TIMEOUT_MILLIS,
+            `Waiting for the child runs being started timed out after ${STARTS_IN_FLIGHT_TIMEOUT_MILLIS / 1000}s`,
         ).catch((error) => log.warning(error.message));
     }
 
-    private getLock(runName: string) {
-        if (!this.locks.has(runName)) {
-            this.locks.set(runName, new ReentrantAsyncLock());
-        }
-        return this.locks.get(runName)!;
-    }
-
-    private async persist() {
-        const write = this.lastWrite.then(async () =>
-            withDirectStorageAccess(async () => {
-                const defaultStore = await KeyValueStore.open();
-                await defaultStore.setValue(CHILD_RUNS_KVS_KEY, this.trackedRuns);
-            }),
-        );
-        this.lastWrite = write.catch(() => {});
-        await write;
-    }
-
     /**
-     * Loads the tracked runs from the default key-value store, once.
+     * Loads the registry from the default key-value store, once.
      */
     async load() {
+        if (!this.enabled) return this.registry;
+
         this.loading ??= KeyValueStore.open()
-            .then(async (defaultStore) => defaultStore.getValue(CHILD_RUNS_KVS_KEY))
-            .then((storedRuns) => {
-                const parsed = trackedRunsSchema.safeParse(storedRuns ?? {});
+            .then(async (store) => store.getValue(CHILD_RUNS_KVS_KEY))
+            .then((stored) => {
+                const parsed = registrySchema.safeParse(stored ?? { runs: {} });
                 if (!parsed.success) {
                     throw new Error(
                         `The child runs stored under the "${CHILD_RUNS_KVS_KEY}" key in the default key-value store are malformed.`,
                         { cause: parsed.error },
                     );
                 }
-                this.trackedRuns = parsed.data as Record<string, TrackedChildRun>;
+                this.registry = parsed.data;
+                this.warnIfExcessive();
             })
             .catch((error) => {
                 this.loading = undefined;
@@ -278,6 +221,128 @@ export class ChildRunTracker {
             });
 
         await this.loading;
-        return this.trackedRuns;
+        return this.registry;
+    }
+
+    private async abortMarkedRuns() {
+        const startsInFlight = [...this.startsInFlight];
+        const aborts = (async () => {
+            await Promise.allSettled(startsInFlight);
+            const { runs } = await this.load();
+
+            await Promise.all(
+                Object.entries(runs)
+                    .filter(([, { abortWithParent, status }]) => abortWithParent && ACTIVE_STATUSES.includes(status))
+                    .map(async ([key, { runId }]) => {
+                        try {
+                            const run = await this.clientFor(key).run(runId).abort({ gracefully: true });
+                            if (ABORTED_STATUSES.includes(run.status)) {
+                                log.info('Aborted child run with the parent', { runId });
+                            }
+                        } catch (error) {
+                            if (error instanceof NotFoundError) return;
+                            log.exception(error as Error, 'Failed to abort child run', { runId });
+                        }
+                    }),
+            );
+        })();
+
+        // `Actor.exit()` waits for this without a timeout of its own.
+        await addTimeoutToPromise(
+            async () => aborts,
+            ABORT_WITH_PARENT_TIMEOUT_MILLIS,
+            `Aborting the child runs with the parent timed out after ${ABORT_WITH_PARENT_TIMEOUT_MILLIS / 1000}s`,
+        ).catch((error) => log.warning(error.message));
+    }
+
+    /**
+     * Waits until one more run can start under the concurrency limit, and returns a function that frees the slot once
+     * the run is recorded or its start failed. Throws instead of waiting once this run is being aborted.
+     */
+    private async acquireSlot(): Promise<() => void> {
+        const maxRuns = this.maxConcurrentRuns;
+        if (maxRuns === undefined) return () => {};
+
+        const admitted = this.admission.then(async () => {
+            while ((await this.countActiveRuns()) + this.admittedStarts >= maxRuns) {
+                if (this.aborting) {
+                    throw new Error('The child run was not started, because this run is being aborted.');
+                }
+                await new Promise((resolve) => {
+                    setTimeout(resolve, CONCURRENCY_POLL_INTERVAL_MILLIS);
+                });
+            }
+            this.admittedStarts++;
+        });
+        this.admission = admitted.catch(() => {});
+        await admitted;
+
+        return () => {
+            this.admittedStarts--;
+        };
+    }
+
+    /**
+     * Counts the recorded runs with an active status. A status older than {@link STATUS_MAX_AGE_MILLIS}, or recorded
+     * by an earlier process, is fetched from the API first.
+     */
+    private async countActiveRuns() {
+        const active = await Promise.all(
+            Object.entries(this.registry.runs).map(async ([key, recorded]) => {
+                if (!ACTIVE_STATUSES.includes(recorded.status)) return false;
+                if (Date.now() - (this.observedAt.get(key) ?? -Infinity) <= STATUS_MAX_AGE_MILLIS) return true;
+
+                const run = await this.clientFor(key).run(recorded.runId).get();
+                if (!run) return false;
+
+                await this.record(key, { ...recorded, status: run.status });
+                return ACTIVE_STATUSES.includes(run.status);
+            }),
+        );
+        return active.filter(Boolean).length;
+    }
+
+    private clientFor(key: string) {
+        return this.clients.get(key) ?? this.defaultClient;
+    }
+
+    /**
+     * Records `record` under `key`. Its status must be one just returned by the API.
+     */
+    private async record(key: string, record: ChildRunRecord) {
+        this.observedAt.set(key, Date.now());
+        if (isDeepStrictEqual(this.registry.runs[key], record)) return;
+
+        this.registry.runs[key] = record;
+        this.warnIfExcessive();
+
+        const write = this.lastWrite.then(async () =>
+            withDirectStorageAccess(async () => {
+                const store = await KeyValueStore.open();
+                await store.setValue(CHILD_RUNS_KVS_KEY, this.registry);
+            }),
+        );
+        this.lastWrite = write.catch(() => {});
+        await write;
+    }
+
+    private warnIfExcessive() {
+        const count = Object.keys(this.registry.runs).length;
+        if (!this.warnOnExcessiveRuns || this.warnedExcessiveRuns || count <= EXCESSIVE_CHILD_RUNS_THRESHOLD) return;
+
+        this.warnedExcessiveRuns = true;
+        log.warning(
+            `Too many child runs (${count}). Tracking them can cause performance issues and excessive key-value store ` +
+                'usage. Turn child run tracking off with `trackChildRuns: false`, or mute this warning with ' +
+                '`disableExcessiveChildRunWarning: true`.',
+        );
+    }
+
+    private assertEnabled(feature: string) {
+        if (!this.enabled) {
+            throw new Error(
+                `${feature} requires child run tracking, which is turned off with \`trackChildRuns: false\`.`,
+            );
+        }
     }
 }
