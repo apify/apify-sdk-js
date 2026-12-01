@@ -119,6 +119,9 @@ const ABORTED_STATUSES = ['ABORTING', 'ABORTED'];
  */
 export const ABORT_WITH_PARENT_TIMEOUT_MILLIS = 10_000;
 
+/** How long `waitForStartsInFlight()` waits for the starts in flight to be recorded. */
+export const STARTS_IN_FLIGHT_TIMEOUT_MILLIS = 10_000;
+
 export class ChildRunTracker {
     private registry: ChildRunRegistry = { runs: {} };
     private loading?: Promise<void>;
@@ -128,7 +131,7 @@ export class ChildRunTracker {
     private locks = new Map<string, ReentrantAsyncLock>();
     /** Set once this run starts aborting its child runs, after which no run with `abortWithParent` is started. */
     private aborting?: Promise<void>;
-    /** Starts of runs without a run name that are not recorded yet, which the abort waits for. */
+    /** Starts of runs that are not recorded yet, which the abort, `reboot()` and `metamorph()` wait for. */
     private startsInFlight = new Set<Promise<ActorRun>>();
 
     /**
@@ -186,14 +189,19 @@ export class ChildRunTracker {
                 });
             }
 
-            const run = await start();
-            await this.record(key, {
-                runId: run.id,
-                status: run.status,
-                abortWithParent: abortWithParent ?? false,
-                checksum,
-            });
-            this.clients.set(key, client);
+            const run = await this.trackStart(
+                (async () => {
+                    const started = await start();
+                    await this.record(key, {
+                        runId: started.id,
+                        status: started.status,
+                        abortWithParent: abortWithParent ?? false,
+                        checksum,
+                    });
+                    this.clients.set(key, client);
+                    return started;
+                })(),
+            );
             return { run, resumed: false };
         });
     }
@@ -208,20 +216,28 @@ export class ChildRunTracker {
             throw new Error('A child run with `abortWithParent` was not started, because this run is being aborted.');
         }
 
-        const starting = (async () => {
-            const run = await start();
-            const key = RUN_KEY_PREFIX + run.id;
-            await this.record(key, { runId: run.id, status: run.status, abortWithParent });
-            this.clients.set(key, client);
-            return run;
-        })();
+        return this.trackStart(
+            (async () => {
+                const run = await start();
+                const key = RUN_KEY_PREFIX + run.id;
+                await this.record(key, { runId: run.id, status: run.status, abortWithParent });
+                this.clients.set(key, client);
+                return run;
+            })(),
+        );
+    }
 
-        this.startsInFlight.add(starting);
-        try {
-            return await starting;
-        } finally {
-            this.startsInFlight.delete(starting);
-        }
+    /**
+     * Waits for the starts in flight to be recorded, for {@link STARTS_IN_FLIGHT_TIMEOUT_MILLIS} at most.
+     */
+    async waitForStartsInFlight() {
+        if (this.startsInFlight.size === 0) return;
+
+        await addTimeoutToPromise(
+            async () => Promise.allSettled([...this.startsInFlight]),
+            STARTS_IN_FLIGHT_TIMEOUT_MILLIS,
+            `Waiting for the child runs being started timed out after ${STARTS_IN_FLIGHT_TIMEOUT_MILLIS / 1000}s`,
+        ).catch((error) => log.warning(error.message));
     }
 
     /**
@@ -301,6 +317,15 @@ export class ChildRunTracker {
             ABORT_WITH_PARENT_TIMEOUT_MILLIS,
             `Aborting the child runs with the parent timed out after ${ABORT_WITH_PARENT_TIMEOUT_MILLIS / 1000}s`,
         ).catch((error) => log.warning(error.message));
+    }
+
+    private async trackStart(starting: Promise<ActorRun>) {
+        this.startsInFlight.add(starting);
+        try {
+            return await starting;
+        } finally {
+            this.startsInFlight.delete(starting);
+        }
     }
 
     private getLock(key: string) {

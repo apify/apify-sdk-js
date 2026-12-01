@@ -7,10 +7,10 @@ import type { Run as ActorRun } from 'apify-client';
 import { ActorClient, NotFoundError, RunClient, TaskClient } from 'apify-client';
 import type { MockInstance } from 'vitest';
 
-import { ACTOR_EVENT_NAMES } from '@apify/consts';
+import { ACTOR_ENV_VARS, ACTOR_EVENT_NAMES, APIFY_ENV_VARS } from '@apify/consts';
 import log from '@apify/log';
 
-import { ABORT_WITH_PARENT_TIMEOUT_MILLIS } from '../../src/child_run_tracker.js';
+import { ABORT_WITH_PARENT_TIMEOUT_MILLIS, STARTS_IN_FLIGHT_TIMEOUT_MILLIS } from '../../src/child_run_tracker.js';
 import { createIsolatedActor } from '../createIsolatedActor.js';
 
 // Skips the delays between the lookups of a tracked run that the API reports as missing.
@@ -419,6 +419,81 @@ describe('child run tracking with `runName`', () => {
 
         expect(taskStartSpy).toBeCalledWith(input, expect.objectContaining({ signal, timeoutSecs: 30 }));
         expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
+    });
+
+    describe.each([
+        ['reboot()', 'reboot' as const, async (actor: Actor) => actor.reboot({ customAfterSleepMillis: 0 })],
+        [
+            'metamorph()',
+            'metamorph' as const,
+            async (actor: Actor) => actor.metamorph('target-actor', undefined, { customAfterSleepMillis: 0 }),
+        ],
+    ])('%s', (_, clientMethod, restart) => {
+        let restartSpy: MockInstance;
+
+        beforeEach(() => {
+            process.env[APIFY_ENV_VARS.IS_AT_HOME] = '1';
+            process.env[ACTOR_ENV_VARS.RUN_ID] = 'parent-run';
+            restartSpy = vitest.spyOn(RunClient.prototype, clientMethod).mockResolvedValue(startedRun);
+        });
+
+        afterEach(() => {
+            delete process.env[APIFY_ENV_VARS.IS_AT_HOME];
+            delete process.env[ACTOR_ENV_VARS.RUN_ID];
+        });
+
+        const holdStart = () => {
+            let finishStart!: () => void;
+            const startCalled = new Promise<void>((resolve) => {
+                startSpy.mockImplementation(async () => {
+                    resolve();
+                    return new Promise((resolveStart) => {
+                        finishStart = () => resolveStart(startedRun);
+                    });
+                });
+            });
+            return { startCalled, finishStart: () => finishStart() };
+        };
+
+        test('waits for a child run start in flight to be recorded', async () => {
+            const actor = newActor();
+            const { startCalled, finishStart } = holdStart();
+            let recordedOnRestart: unknown;
+            restartSpy.mockImplementation(async () => {
+                recordedOnRestart = (await getRegistry(actor))?.runs[`run:${startedRun.id}`];
+                return startedRun;
+            });
+
+            const started = actor.start(actId, input);
+            await startCalled;
+            const restarting = restart(actor);
+            await setTimeout(10);
+            expect(restartSpy).not.toBeCalled();
+            finishStart();
+            await Promise.all([started, restarting]);
+
+            expect(recordedOnRestart).toEqual({ runId: startedRun.id, status: 'RUNNING', abortWithParent: false });
+        });
+
+        test('waits for a child run start in flight for a limited time only', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            const actor = newActor();
+            const { startCalled } = holdStart();
+            void actor.start(actId, input);
+            await startCalled;
+
+            vitest.useFakeTimers();
+            try {
+                const restarting = restart(actor);
+                await vitest.advanceTimersByTimeAsync(STARTS_IN_FLIGHT_TIMEOUT_MILLIS);
+                await restarting;
+            } finally {
+                vitest.useRealTimers();
+            }
+
+            expect(restartSpy).toBeCalledTimes(1);
+            expect(warningSpy).toBeCalledWith('Waiting for the child runs being started timed out after 10s');
+        });
     });
 
     describe('abortWithParent', () => {

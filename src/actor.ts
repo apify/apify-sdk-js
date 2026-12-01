@@ -1111,6 +1111,8 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
         const { customAfterSleepMillis = this.configuration.metamorphAfterSleepMillis, ...metamorphOpts } = options;
         const runId = this.configuration.actorRunId!;
+        // A child run started right now would be lost to the target Actor if it is not recorded first.
+        await this.#childRunTracker.waitForStartsInFlight();
         await this.apifyClient.run(runId).metamorph(targetActorId, input, metamorphOpts);
 
         // Wait some time for container to be stopped.
@@ -1168,6 +1170,8 @@ export class Actor<Data extends Dictionary = Dictionary> {
         ).catch((err) => log.warning((err as Error).message));
 
         const runId = this.configuration.actorRunId!;
+        // A child run started right now would be lost to the new container if it is not recorded first.
+        await this.#childRunTracker.waitForStartsInFlight();
         try {
             await this.apifyClient.run(runId).reboot();
         } catch (err) {
