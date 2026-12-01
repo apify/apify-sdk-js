@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { KeyValueStore, withDirectStorageAccess } from '@crawlee/core';
 import { sleep } from '@crawlee/utils';
-import type { Run as ActorRun, RunClient } from 'apify-client';
+import type { ActorStartOptions, Run as ActorRun, RunClient } from 'apify-client';
 import { NotFoundError } from 'apify-client';
 import { z } from 'zod';
 
@@ -18,6 +18,8 @@ export interface ChildRunRequest {
     type: 'actor' | 'task';
     id: string;
     input?: unknown;
+    contentType?: string;
+    options: Pick<ActorStartOptions, 'build' | 'forcePermissionLevel' | 'webhooks'>;
 }
 
 const sortKeys = (value: unknown): unknown => {
@@ -36,10 +38,37 @@ const sortKeys = (value: unknown): unknown => {
 const toSentJson = (value: unknown) =>
     JSON.parse(JSON.stringify(value, (_key, nested) => (typeof nested === 'function' ? nested.toString() : nested)));
 
-const checksumRequest = ({ type, id, input }: ChildRunRequest) =>
-    createHash('sha256')
-        .update(JSON.stringify(sortKeys(toSentJson({ type, id, input }))))
+const isJsonInput = (input: unknown, contentType?: string) =>
+    !(input instanceof ArrayBuffer || ArrayBuffer.isView(input)) &&
+    (!contentType || contentType.toLowerCase().includes('application/json'));
+
+/**
+ * Hashes the Actor / task, the input, and the run options that change which code runs or what it is allowed to do.
+ * An input that is not sent as JSON is left out.
+ */
+const checksumRequest = ({ type, id, input, contentType, options }: ChildRunRequest, runName: string) => {
+    const request: Record<string, unknown> = { type, id };
+
+    if (input != null && isJsonInput(input, contentType)) {
+        request.input = input;
+    } else if (input != null) {
+        log.warning(
+            `The input of child run "${runName}" is not JSON, so it could not be checked against the recorded run.`,
+        );
+    }
+
+    const { build, forcePermissionLevel, webhooks } = options;
+    const checkedOptions = Object.fromEntries(
+        Object.entries({ build, forcePermissionLevel, webhooks: webhooks?.length ? webhooks : undefined }).filter(
+            ([, value]) => value != null,
+        ),
+    );
+    if (Object.keys(checkedOptions).length > 0) request.options = checkedOptions;
+
+    return createHash('sha256')
+        .update(JSON.stringify(sortKeys(toSentJson(request))))
         .digest('hex');
+};
 
 const CHILD_RUNS_KVS_KEY = 'SDK_CHILD_RUNS';
 const NAME_KEY_PREFIX = 'name:';
@@ -54,7 +83,7 @@ const registrySchema = z.looseObject({
             /** Last status observed by this run. It can be out of date. */
             status: z.string(),
             abortWithParent: z.boolean(),
-            /** Identifies the Actor / task and input a named run was started with. */
+            /** Identifies the Actor / task, input and run options a named run was started with. */
             checksum: z.string().optional(),
         }),
     ),
@@ -101,7 +130,8 @@ export class ChildRunTracker {
     /**
      * Returns the child run recorded under `runName` in whatever status it is in. Starts a new one using `start` and
      * records it under `runName` if there is none, or if the recorded one no longer exists. Throws if the run recorded
-     * under `runName` was started for a different Actor / task or input. `abortWithParent` replaces the recorded value.
+     * under `runName` was started for a different Actor / task, input or run options. `abortWithParent` replaces the
+     * recorded value.
      */
     async startOrResumeChildRun(
         client: ApifyClient,
@@ -117,7 +147,7 @@ export class ChildRunTracker {
         }
 
         const key = NAME_KEY_PREFIX + runName;
-        const checksum = checksumRequest(request);
+        const checksum = checksumRequest(request, runName);
 
         return this.getLock(key).runExclusive(async () => {
             if (abortWithParent && this.isParentAborting) {
@@ -130,7 +160,7 @@ export class ChildRunTracker {
 
             if (recorded && recorded.checksum !== checksum) {
                 throw new Error(
-                    `The run name "${runName}" was already used for a different Actor, task or input. Use a unique \`runName\` for each child run.`,
+                    `The run name "${runName}" was already used for a different Actor, task, input or run options. Use a unique \`runName\` for each child run.`,
                 );
             }
 

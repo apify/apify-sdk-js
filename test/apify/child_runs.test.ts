@@ -268,6 +268,37 @@ describe('child run tracking with `runName`', () => {
         expect(startSpy).toBeCalledTimes(1);
     });
 
+    test.each([
+        ['build', { build: 'beta' }],
+        ['forcePermissionLevel', { forcePermissionLevel: 'FULL_PERMISSIONS' }],
+        ['webhooks', { webhooks: [{ eventTypes: ['ACTOR.RUN.SUCCEEDED'], requestUrl: 'https://example.com' }] }],
+    ] as const)('reusing a run name with a different `%s` throws', async (_, options) => {
+        const actor = newActor();
+        await actor.start(actId, input, { runName });
+
+        await expect(actor.start(actId, input, { runName, ...(options as any) })).rejects.toThrow(/already used/);
+    });
+
+    test('reusing a run name with different resource options deduplicates the run', async () => {
+        const actor = newActor();
+        await actor.start(actId, input, { runName, memory: 1024, timeout: 60, webhooks: [] });
+
+        await actor.start(actId, input, { runName, memory: 2048, maxTotalChargeUsd: 1 });
+
+        expect(startSpy).toBeCalledTimes(1);
+    });
+
+    test('an input that is not JSON is not checked against the recorded run', async () => {
+        const warningSpy = vitest.spyOn(log, 'warning');
+        const actor = newActor();
+        await actor.start(actId, Buffer.from('a'), { runName, contentType: 'text/plain' });
+
+        await actor.start(actId, Buffer.from('b'), { runName, contentType: 'text/plain' });
+
+        expect(startSpy).toBeCalledTimes(1);
+        expect(warningSpy).toBeCalledWith(expect.stringContaining('is not JSON'));
+    });
+
     test('reusing a run name with a different input throws, even when the tracked run no longer exists', async () => {
         const actor = newActor();
         await actor.start(actId, input, { runName });

@@ -183,7 +183,8 @@ export interface ChildRunOptions {
      *
      * If a run is already tracked under this name, it is returned in whatever status it is in instead of starting
      * a new one, including after a migration or resurrection of this run. Only a tracked run that no longer exists
-     * is replaced by a new one. Reusing the name for a different Actor, task or input throws.
+     * is replaced by a new one. Reusing the name for a different Actor, task, input, `build`, `forcePermissionLevel`
+     * or `webhooks` throws.
      */
     runName?: string;
     /**
@@ -832,7 +833,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { run, resumed } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
-            { type: 'actor', id: actorId, input },
+            { type: 'actor', id: actorId, input, contentType: rest.contentType, options: rest },
             abortWithParent,
             async () => client.actor(actorId).start(input, startOptions),
         );
@@ -885,7 +886,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
-            { type: 'actor', id: actorId, input },
+            { type: 'actor', id: actorId, input, contentType: rest.contentType, options: rest },
             abortWithParent,
             async () => client.actor(actorId).start(input, startOptions),
         );
@@ -986,7 +987,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
-            { type: 'task', id: taskId, input },
+            { type: 'task', id: taskId, input, options: rest },
             abortWithParent,
             async () => client.task(taskId).start(input, startOptions),
         );
@@ -1049,7 +1050,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
             runName,
-            { type: 'task', id: taskId, input },
+            { type: 'task', id: taskId, input, options: rest },
             abortWithParent,
             async () => client.task(taskId).start(input, startOptions),
         );
