@@ -540,7 +540,88 @@ describe('child run tracking with `runName`', () => {
         await newActor().callTask(taskId, input, { runName, signal, timeoutSecs: 30 });
 
         expect(taskStartSpy).toBeCalledWith(input, expect.objectContaining({ signal, timeoutSecs: 30 }));
+        expect(getStreamedLogSpy).toBeCalledWith(expect.objectContaining({ signal }));
         expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
+    });
+
+    test('callTask() with a run name redirects the whole log of a new run', async () => {
+        await newActor().callTask(taskId, input, { runName });
+
+        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: undefined });
+    });
+
+    test('callTask() with a run name passes `log` to the log redirect and not to the start of the task', async () => {
+        await newActor().callTask(taskId, input, { runName, log: null });
+
+        expect(getStreamedLogSpy).toBeCalledWith({ toLog: null, since: undefined });
+        expect(taskStartSpy.mock.calls[0][1]).not.toHaveProperty('log');
+    });
+
+    describe.each([
+        { method: 'call', id: actId },
+        { method: 'callTask', id: taskId },
+    ] as const)('$method() with a run name', ({ method, id }) => {
+        test('continues the log redirect after the line recorded by an earlier call', async () => {
+            getStreamedLogSpy.mockResolvedValue(streamedLogRedirectedUntil(lastRedirectedAt));
+            const earlierActor = newActor();
+            await earlierActor[method](id, input, { runName });
+            expect((await getChildRunLedger(earlierActor))![runName].logRedirectedAt).toBe(
+                lastRedirectedAt.toISOString(),
+            );
+
+            await newActor()[method](id, input, { runName });
+
+            expect(getStreamedLogSpy).toHaveBeenLastCalledWith({
+                toLog: undefined,
+                since: new Date(lastRedirectedAt.getTime() + 1),
+            });
+        });
+
+        test('waits for the run without its log when the log redirect cannot be set up', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning').mockImplementation(() => {});
+            getStreamedLogSpy.mockRejectedValue(new Error('Insufficient permissions.'));
+
+            const run = await newActor()[method](id, input, { runName });
+
+            expect(run).toEqual(finishedRun);
+            expect(warningSpy).toBeCalledWith(
+                'Waiting for run child-run without log redirection, which could not be set up: Insufficient permissions.',
+            );
+        });
+
+        test('rejects with the reason of an abort during the set up of the log redirect, without a warning', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning').mockImplementation(() => {});
+            const controller = new AbortController();
+            getStreamedLogSpy.mockImplementation(async () => {
+                controller.abort(new Error('shutting down'));
+                throw controller.signal.reason;
+            });
+            waitForFinishSpy.mockImplementation(async () => {
+                throw controller.signal.reason;
+            });
+
+            await expect(newActor()[method](id, input, { runName, signal: controller.signal })).rejects.toThrow(
+                'shutting down',
+            );
+            expect(warningSpy).not.toBeCalled();
+        });
+
+        test('redirects the log of a run once for concurrent calls', async () => {
+            const streamedLog = streamedLogRedirectedUntil(undefined);
+            getStreamedLogSpy.mockResolvedValue(streamedLog);
+            const { promise: runFinished, resolve: finishRun } = Promise.withResolvers<ActorRun>();
+            waitForFinishSpy.mockReturnValue(runFinished);
+            const actor = newActor();
+
+            const calls = [actor[method](id, input, { runName }), actor[method](id, input, { runName })];
+            await vitest.waitFor(() => expect(waitForFinishSpy).toBeCalledTimes(2));
+            finishRun(finishedRun);
+            const runs = await Promise.all(calls);
+
+            expect(runs).toEqual([finishedRun, finishedRun]);
+            expect(getStreamedLogSpy).toBeCalledTimes(1);
+            expect(streamedLog.stop).toBeCalledTimes(1);
+        });
     });
 
     describe('abortWithParent', () => {

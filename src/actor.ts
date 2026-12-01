@@ -29,6 +29,7 @@ import type {
     RunAbortOptions,
     RunClient,
     RunResurrectOptions,
+    StreamedLog,
     TaskCallOptions,
     TaskStartOptions,
     WebhookResource,
@@ -185,8 +186,8 @@ export interface ChildRunOptions {
      * is resurrected with the given options, once it finishes aborting or timing out. A run that failed is replaced
      * by a new one. Reusing the name for a different Actor, task or input throws, unless the tracked run is replaced.
      *
-     * `Actor.call()` records the last log line it redirected, on each `persistState` event and when it returns, and
-     * a later call under the same name continues the redirect after that line.
+     * `Actor.call()` and `Actor.callTask()` record the last log line they redirected, on each `persistState` event and
+     * when they return, and a later call under the same name continues the redirect after that line.
      */
     runName?: string;
     /**
@@ -401,6 +402,9 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
     /** Records how far the logs of the child runs are redirected on the `persistState` event. */
     readonly #persistChildRunLogRedirects = async () => this.#childRunTracker.persistLogRedirects();
+
+    /** IDs of the child runs whose log a call of this Actor redirects right now. */
+    #runsWithRedirectedLog = new Set<string>();
 
     /** How Apify platform request queues are consumed; set from {@link InitOptions.requestQueueAccess}. */
     #requestQueueAccess: RequestQueueAccessMode = 'single';
@@ -835,18 +839,56 @@ export class Actor<Data extends Dictionary = Dictionary> {
             async () => client.actor(actorId).start(input, startOptions),
         );
 
-        // The log of a resumed run continues after the last line redirected before the migration.
-        const since = await this.#childRunTracker.getLogRedirectStart(runName, run.id);
-        const streamedLog = await client.run(run.id).getStreamedLog({ toLog: log, since, signal });
-        const stopTrackingLog = streamedLog && this.#childRunTracker.trackLogRedirect(runName, run.id, streamedLog);
-        streamedLog?.start();
-        try {
-            const finishedRun = await client.run(run.id).waitForFinish({ waitSecs, timeoutSecs, signal });
+        return this.#waitForChildRun(client, runName, run, { waitSecs, log, timeoutSecs, signal });
+    }
+
+    /**
+     * Waits for the child run tracked under `runName` to finish, and redirects its log meanwhile. The redirect
+     * continues after the last line recorded for the run, and how far it gets is recorded in turn.
+     */
+    async #waitForChildRun(
+        client: ApifyClient,
+        runName: string,
+        run: ClientActorRun,
+        options: Pick<ActorCallOptions, 'waitSecs' | 'log' | 'timeoutSecs' | 'signal'>,
+    ): Promise<ClientActorRun> {
+        const { waitSecs, log: toLog, timeoutSecs, signal } = options;
+        const runClient = client.run(run.id);
+        const waitForFinish = async () => {
+            const finishedRun = await runClient.waitForFinish({ waitSecs, timeoutSecs, signal });
             await this.#childRunTracker.update(runName, finishedRun);
             return finishedRun;
+        };
+
+        // A second redirect of the same run, e.g. from a concurrent call under the same `runName`, would repeat
+        // each line of its log.
+        if (this.#runsWithRedirectedLog.has(run.id)) return waitForFinish();
+
+        this.#runsWithRedirectedLog.add(run.id);
+        let streamedLog: StreamedLog | undefined;
+        let stopTrackingLog: (() => Promise<void>) | undefined;
+        try {
+            try {
+                const since = await this.#childRunTracker.getLogRedirectStart(runName, run.id);
+                streamedLog = await runClient.getStreamedLog({ toLog, since, signal });
+            } catch (error) {
+                // The run is already started, so a redirect that cannot be set up must not hide it from the caller.
+                // An aborted call rejects with the reason of its signal, which the wait below takes care of.
+                if (!signal?.aborted) {
+                    log.warning(
+                        `Waiting for run ${run.id} without log redirection, which could not be set up: ${(error as Error).message}`,
+                    );
+                }
+            }
+            if (streamedLog) {
+                stopTrackingLog = this.#childRunTracker.trackLogRedirect(runName, run.id, streamedLog);
+                streamedLog.start();
+            }
+            return await waitForFinish();
         } finally {
             await streamedLog?.stop();
             await stopTrackingLog?.();
+            this.#runsWithRedirectedLog.delete(run.id);
         }
     }
 
@@ -983,7 +1025,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
         if (!runName) return client.task(taskId).call(input, { ...rest, runTimeoutSecs });
 
-        const { waitSecs, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
+        const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...otherOptions } = rest;
         const startOptions = { ...otherOptions, runTimeoutSecs, timeoutSecs, signal };
         const { run } = await this.#childRunTracker.startOrResumeChildRun(
             client,
@@ -993,9 +1035,8 @@ export class Actor<Data extends Dictionary = Dictionary> {
             abortWithParent,
             async () => client.task(taskId).start(input, startOptions),
         );
-        const finishedRun = await client.run(run.id).waitForFinish({ waitSecs, timeoutSecs, signal });
-        await this.#childRunTracker.update(runName, finishedRun);
-        return finishedRun;
+
+        return this.#waitForChildRun(client, runName, run, { waitSecs, log, timeoutSecs, signal });
     }
 
     /**
