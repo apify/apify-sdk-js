@@ -828,7 +828,8 @@ export class Actor<Data extends Dictionary = Dictionary> {
         );
 
         // The earlier part of a resumed run's log was already redirected before the migration.
-        const streamedLog = await client.run(run.id).getStreamedLog({ toLog: log, fromStart: !resumed, signal });
+        const since = resumed ? new Date() : undefined;
+        const streamedLog = await client.run(run.id).getStreamedLog({ toLog: log, since, signal });
         streamedLog?.start();
         try {
             const finishedRun = await client.run(run.id).waitForFinish({ waitSecs, timeoutSecs, signal });

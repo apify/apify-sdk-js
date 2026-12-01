@@ -359,7 +359,7 @@ describe('child run tracking with `runName`', () => {
         expect(run).toEqual(finishedRun);
         expect(startSpy).toBeCalledWith(input, expect.objectContaining({ timeoutSecs: 'noTimeout' }));
         expect(waitForFinishSpy).toBeCalledWith({ waitSecs: 10, timeoutSecs: 'noTimeout' });
-        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, fromStart: true });
+        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: undefined });
     });
 
     test('call() with a run name forwards the signal and request timeout like `ActorClient.call`', async () => {
@@ -381,7 +381,7 @@ describe('child run tracking with `runName`', () => {
 
         expect(run).toEqual(finishedRun);
         expect(startSpy).not.toBeCalled();
-        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, fromStart: false });
+        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: expect.any(Date) });
         expect((await getChildRunLedger(actor))![runName].status).toBe('SUCCEEDED');
     });
 
@@ -395,7 +395,7 @@ describe('child run tracking with `runName`', () => {
         expect(run).toEqual(finishedRun);
         expect(startSpy).not.toBeCalled();
         expect(resurrectSpy).toBeCalledWith(expect.objectContaining({ timeoutSecs: 'noTimeout' }));
-        expect(getStreamedLogSpy).toBeCalledWith(expect.objectContaining({ fromStart: false }));
+        expect(getStreamedLogSpy).toBeCalledWith(expect.objectContaining({ since: expect.any(Date) }));
     });
 
     test('call() stops the log stream when waiting for the run fails', async () => {
