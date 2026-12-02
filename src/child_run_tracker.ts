@@ -256,7 +256,10 @@ export class ChildRunTracker {
                                 log.info('Aborted child run with the parent', { runId });
                             }
                         } catch (error) {
-                            if (error instanceof NotFoundError) return;
+                            if (error instanceof NotFoundError) {
+                                log.warning('Child run to abort with the parent was not found', { runId });
+                                return;
+                            }
                             log.exception(error as Error, 'Failed to abort child run', { runId });
                         }
                     }),

@@ -292,6 +292,7 @@ describe('child run tracking', () => {
 
         test('a child run that fails to abort is logged and does not stop the others', async () => {
             const exceptionSpy = vitest.spyOn(log, 'exception');
+            const warningSpy = vitest.spyOn(log, 'warning');
             const { actor, events } = await newInitializedActor();
             startRuns('broken', 'gone', 'healthy');
             for (let i = 0; i < 3; i++) await actor.start(actId, input, { abortWithParent: true });
@@ -306,6 +307,7 @@ describe('child run tracking', () => {
             expect(abortedRunIds().sort()).toEqual(['broken', 'gone', 'healthy']);
             expect(exceptionSpy).toBeCalledTimes(1);
             expect(exceptionSpy).toBeCalledWith(expect.any(Error), 'Failed to abort child run', { runId: 'broken' });
+            expect(warningSpy).toBeCalledWith('Child run to abort with the parent was not found', { runId: 'gone' });
         });
 
         test('once the parent is aborting, a start with `abortWithParent` throws', async () => {
