@@ -1,5 +1,4 @@
 import type {
-    AbortableOptions,
     BatchAddRequestsResult,
     ProcessedRequest,
     QueueOperationInfo,
@@ -67,7 +66,7 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
         requests: RequestSchema[],
         options: RequestQueueOperationOptions = {},
     ): Promise<BatchAddRequestsResult> {
-        const { forefront = false, signal } = options;
+        const { forefront = false } = options;
 
         // Skip requests this client already knows reached the platform — a platform write costs an
         // API call and a paid write operation. Whether such a request has been handled in the
@@ -91,14 +90,14 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
 
         let result: BatchAddRequestsResult = { processedRequests: [], unprocessedRequests: [] };
         if (newRequests.length > 0) {
-            result = await this.sendBatch(newRequests, forefront, signal);
+            result = await this.sendBatch(newRequests, forefront);
             for (const processed of result.processedRequests) {
                 this.cacheRequestInfo(processed.requestId, { wasAlreadyHandled: processed.wasAlreadyHandled });
             }
         }
 
         result.processedRequests.push(...alreadyPresent);
-        this.finishBatchAdd(result);
+        this.recordAddedRequests(result);
         return result;
     }
 
@@ -108,23 +107,16 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
         return this.getRequestById(this.requestIdFromUniqueKey(uniqueKey));
     }
 
-    async fetchNextRequest({ signal }: AbortableOptions = {}): Promise<UpdateRequestSchema | undefined> {
+    async fetchNextRequest(): Promise<UpdateRequestSchema | undefined> {
         const id = await this.#headLock.runExclusive(async () => {
-            await this.ensureHeadIsNonEmpty(signal);
+            await this.ensureHeadIsNonEmpty();
             return this.#headIds.shift();
         });
         if (!id) return undefined;
 
         // Head items carry only partial request data (no userData, payload or headers), so the
         // full record has to be hydrated with a round-trip.
-        let request: UpdateRequestSchema | undefined;
-        try {
-            request = await this.getRequestById(id, signal);
-        } catch (error) {
-            // Still locked by this client, so hand it back instead of waiting out the lock.
-            this.#headIds.unshift(id);
-            throw error;
-        }
+        const request = await this.getRequestById(id);
         if (!request) {
             // The head read can briefly report a request the main table does not serve yet — leave
             // it out of the local head; it will reappear in a later head read.
@@ -140,20 +132,17 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
         return request;
     }
 
-    async markRequestAsHandled(
-        request: UpdateRequestSchema,
-        { signal }: AbortableOptions = {},
-    ): Promise<QueueOperationInfo | undefined> {
+    async markRequestAsHandled(request: UpdateRequestSchema): Promise<QueueOperationInfo | undefined> {
         const id = this.requestIdFromUniqueKey(request.uniqueKey);
         // Contract: marking a request that does not exist in the queue is a no-op — it must not be
         // added as a side effect (the platform update endpoint would upsert it).
-        if (!(await this.isKnownOrExists(id, signal))) {
+        if (!(await this.isKnownOrExists(id))) {
             this.#inProgressIds.delete(id);
             return undefined;
         }
 
         const handledAt = request.handledAt ?? new Date().toISOString();
-        const info = await this.updateRequestOnPlatform({ ...request, id, handledAt }, undefined, signal);
+        const info = await this.updateRequestOnPlatform({ ...request, id, handledAt });
 
         this.#inProgressIds.delete(id);
         this.cacheRequestInfo(id, { wasAlreadyHandled: true });
@@ -167,25 +156,21 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
         request: UpdateRequestSchema,
         options: RequestQueueOperationOptions = {},
     ): Promise<QueueOperationInfo | undefined> {
-        const { forefront = false, signal } = options;
+        const { forefront = false } = options;
         const id = this.requestIdFromUniqueKey(request.uniqueKey);
         // Same contract as `markRequestAsHandled` — never insert as a side effect.
-        if (!(await this.isKnownOrExists(id, signal))) {
+        if (!(await this.isKnownOrExists(id))) {
             this.#inProgressIds.delete(id);
             return undefined;
         }
 
         return this.#headLock.runExclusive(async () => {
-            const info = await this.updateRequestOnPlatform(
-                { ...request, id, handledAt: undefined },
-                forefront,
-                signal,
-            );
+            const info = await this.updateRequestOnPlatform({ ...request, id, handledAt: undefined }, forefront);
 
             // Release the server-side lock so the request becomes fetchable again immediately —
             // by any consumer — rather than only after the lock expires.
             try {
-                await this.client.deleteRequestLock(id, { forefront, signal });
+                await this.client.deleteRequestLock(id, { forefront });
             } catch (err) {
                 log.debug(`Failed to delete the lock of a reclaimed request (id: ${id}): ${(err as Error).message}`);
             }
@@ -217,16 +202,16 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
     }
 
     /** Must be called with the head lock held. */
-    private async ensureHeadIsNonEmpty(signal?: AbortSignal): Promise<void> {
+    private async ensureHeadIsNonEmpty(): Promise<void> {
         if (this.#headIds.length > 1) {
             return;
         }
-        await this.listAndLockHead(HEAD_LOCK_LIMIT, signal);
+        await this.listAndLockHead(HEAD_LOCK_LIMIT);
     }
 
     /** Must be called with the head lock held. */
-    private async listAndLockHead(limit: number, signal?: AbortSignal): Promise<void> {
-        const head = await this.client.listAndLockHead({ limit, lockSecs: this.#lockSecs, signal });
+    private async listAndLockHead(limit: number): Promise<void> {
+        const head = await this.client.listAndLockHead({ limit, lockSecs: this.#lockSecs });
         this.#queueHasLockedRequests = head.queueHasLockedRequests;
 
         for (const item of head.items) {
@@ -237,11 +222,11 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
         }
     }
 
-    private async isKnownOrExists(id: string, signal?: AbortSignal): Promise<boolean> {
+    private async isKnownOrExists(id: string): Promise<boolean> {
         if (this.#inProgressIds.has(id) || this.#cachedRequestInfo.get(id)) {
             return true;
         }
-        return (await this.getRequestById(id, signal)) !== undefined;
+        return (await this.getRequestById(id)) !== undefined;
     }
 
     private cacheRequestInfo(id: string, info: CachedRequestInfo): void {

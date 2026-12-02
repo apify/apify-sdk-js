@@ -1,48 +1,30 @@
 import { setTimeout } from 'node:timers/promises';
 
-import { MemoryStorageBackend } from '@crawlee/core';
-import { sleep } from '@crawlee/utils';
-import type { Actor, PlatformEventManager } from 'apify';
+import { KeyValueStore, MemoryStorageBackend } from '@crawlee/core';
+import type { Actor, InitOptions, PlatformEventManager, StartOptions } from 'apify';
 import type { Run as ActorRun } from 'apify-client';
-import { ActorClient, NotFoundError, RunClient, TaskClient } from 'apify-client';
+import { ActorClient, ApifyApiError, NotFoundError, RunClient, TaskClient } from 'apify-client';
 import type { MockInstance } from 'vitest';
 import { onTestFinished } from 'vitest';
 
 import { ACTOR_ENV_VARS, ACTOR_EVENT_NAMES, APIFY_ENV_VARS } from '@apify/consts';
 import log from '@apify/log';
 
-import type { TrackedChildRun } from '../../src/child_run_tracker.js';
-import { ABORT_WITH_PARENT_TIMEOUT_MILLIS } from '../../src/child_run_tracker.js';
+import {
+    ABORT_WITH_PARENT_TIMEOUT_MILLIS,
+    EXCESSIVE_CHILD_RUNS_THRESHOLD,
+    STARTS_IN_FLIGHT_TIMEOUT_MILLIS,
+} from '../../src/child_run_tracker.js';
 import { createIsolatedActor } from '../createIsolatedActor.js';
 
-// Skips the delays between the lookups of a tracked run that the API reports as missing.
-vitest.mock('@crawlee/utils', async (importOriginal) => ({
-    ...(await importOriginal<Record<string, unknown>>()),
-    sleep: vitest.fn(async () => {}),
-}));
-
-const globalOptions = {
-    token: 'some-token',
-    actId: 'some-act-id',
-    defaultKeyValueStoreId: 'some-store-id',
-    input: { foo: 'bar' },
-    contentType: 'application/json',
-    outputKey: 'OUTPUT',
-    outputValue: 'some-output',
-    build: 'xxx',
-    taskId: 'some-task-id',
-    runId: 'some-run-id',
-    targetActorId: 'some-target-actor-id',
-};
-
-describe('child run tracking with `runName`', () => {
-    const { input, actId, taskId } = globalOptions;
-    const runName = 'child';
-    const startedAt = new Date('2026-01-01T00:00:00.000Z');
-    const startedRun = { id: 'child-run', status: 'RUNNING', startedAt } as ActorRun;
+describe('child run tracking', () => {
+    const actId = 'some-act-id';
+    const taskId = 'some-task-id';
+    const input = { foo: 'bar' };
+    const startedRun = { id: 'child-run', status: 'RUNNING' } as ActorRun;
     const finishedRun = { ...startedRun, status: 'SUCCEEDED' } as ActorRun;
-    const trackedInfo = { runId: startedRun.id, status: 'RUNNING', startedAt: startedAt.toISOString() };
-    const stored = { ...trackedInfo, checksum: expect.any(String), abortWithParent: false };
+    const key = `run:${startedRun.id}`;
+    const recorded = { runId: startedRun.id, status: 'RUNNING', abortWithParent: false };
 
     let storage: MemoryStorageBackend;
     let startSpy: MockInstance;
@@ -50,18 +32,36 @@ describe('child run tracking with `runName`', () => {
     let getSpy: MockInstance;
     let waitForFinishSpy: MockInstance;
     let getStreamedLogSpy: MockInstance;
-    let resurrectSpy: MockInstance;
 
-    const getChildRunLedger = async (actor: Actor) =>
-        (await actor.openKeyValueStore()).getValue<Record<string, TrackedChildRun>>('APIFY_ACTOR_CHILD_RUNS');
-    const lastRedirectedAt = new Date('2026-01-01T00:01:00.123Z');
-    /** Stands in for the log redirect of a run that got as far as the line logged at `redirectedUntil`. */
-    const streamedLogRedirectedUntil = (redirectedUntil: Date | undefined) => ({
-        start: vitest.fn(),
-        stop: vitest.fn().mockResolvedValue(undefined),
-        lastRedirectedAt: redirectedUntil,
-    });
     const newActor = () => createIsolatedActor({ storageClient: storage }).actor;
+    const newInitializedActor = async (options: InitOptions = {}) => {
+        const { actor, events } = createIsolatedActor({ storageClient: storage });
+        await actor.init({ gracefulShutdown: false, ...options });
+        return { actor, events };
+    };
+    const getRegistry = async (actor: Actor) =>
+        (await actor.openKeyValueStore()).getValue<{ runs: Record<string, any> }>('APIFY_ACTOR_CHILD_RUNS');
+    const storeRegistry = async (registry: unknown) =>
+        (await newActor().openKeyValueStore()).setValue('APIFY_ACTOR_CHILD_RUNS', registry);
+    /** Starts a child run in an earlier process of the parent, e.g. before a migration. */
+    const startInEarlierProcess = async (options: StartOptions = {}) =>
+        (await newInitializedActor()).actor.start(actId, input, options);
+    const startRuns = (...ids: string[]) => {
+        for (const id of ids) startSpy.mockResolvedValueOnce({ ...startedRun, id });
+    };
+    /** Makes the next `ActorClient.start()` hang until `finishStart()` is called. */
+    const holdStart = (run = startedRun) => {
+        let finishStart!: () => void;
+        const startCalled = new Promise<void>((resolve) => {
+            startSpy.mockImplementationOnce(async () => {
+                resolve();
+                return new Promise((resolveStart) => {
+                    finishStart = () => resolveStart(run);
+                });
+            });
+        });
+        return { startCalled, finishStart: () => finishStart() };
+    };
 
     beforeEach(() => {
         storage = new MemoryStorageBackend();
@@ -70,568 +70,173 @@ describe('child run tracking with `runName`', () => {
         getSpy = vitest.spyOn(RunClient.prototype, 'get').mockResolvedValue(startedRun);
         waitForFinishSpy = vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(finishedRun);
         getStreamedLogSpy = vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
-        resurrectSpy = vitest.spyOn(RunClient.prototype, 'resurrect').mockResolvedValue(startedRun);
     });
 
-    test('start() without a run name does not track the run', async () => {
-        const actor = newActor();
+    describe('recording', () => {
+        test.each(['start', 'startTask'] as const)('%s() records the run', async (method) => {
+            const { actor } = await newInitializedActor();
 
-        await actor.start(actId, input);
+            expect(await actor[method](actId, input)).toEqual(startedRun);
 
-        expect(startSpy).toBeCalledTimes(1);
-        expect(await getChildRunLedger(actor)).toBeNull();
-    });
-
-    test('start() starts a new run and tracks it', async () => {
-        const actor = newActor();
-
-        const run = await actor.start(actId, input, { runName });
-
-        expect(run).toEqual(startedRun);
-        expect(startSpy).toBeCalledTimes(1);
-        expect(await getChildRunLedger(actor)).toEqual({
-            [runName]: { ...stored, history: [] },
+            expect(await getRegistry(actor)).toEqual({ runs: { [key]: recorded } });
         });
-    });
 
-    test.each(['READY', 'RUNNING', 'SUCCEEDED'] as const)(
-        'start() respects an existing Actor run with %s status',
-        async (status) => {
-            await newActor().start(actId, input, { runName });
-            startSpy.mockClear();
-            getSpy.mockResolvedValue({ ...startedRun, status });
+        test.each(['call', 'callTask'] as const)(
+            '%s() records the run before waiting for it, and then its final status',
+            async (method) => {
+                const { actor } = await newInitializedActor();
+                let recordedWhileWaiting: unknown;
+                waitForFinishSpy.mockImplementation(async () => {
+                    recordedWhileWaiting = (await getRegistry(actor))?.runs[key];
+                    return finishedRun;
+                });
 
-            const actor = newActor();
-            const run = await actor.start(actId, input, { runName });
+                expect(await actor[method](actId, input, { waitSecs: 10 })).toEqual(finishedRun);
 
-            expect(startSpy).not.toBeCalled();
-            expect(run).toEqual({ ...startedRun, status });
-            expect(getSpy).toBeCalledTimes(1);
-            expect(await getChildRunLedger(actor)).toEqual({ [runName]: { ...stored, status, history: [] } });
-        },
-    );
-
-    test('start() starts a new run when the tracked run failed and keeps the old one in the history', async () => {
-        await newActor().start(actId, input, { runName });
-        startSpy.mockClear();
-        getSpy.mockResolvedValue({ ...startedRun, status: 'FAILED' });
-        const replacement = { id: 'replacement-run', status: 'RUNNING', startedAt } as ActorRun;
-        startSpy.mockResolvedValue(replacement);
-
-        const actor = newActor();
-        const run = await actor.start(actId, input, { runName });
-
-        expect(startSpy).toBeCalledTimes(1);
-        expect(resurrectSpy).not.toBeCalled();
-        expect(run).toEqual(replacement);
-        expect(await getChildRunLedger(actor)).toEqual({
-            [runName]: {
-                ...stored,
-                runId: replacement.id,
-                history: [{ ...trackedInfo, status: 'FAILED' }],
+                expect(recordedWhileWaiting).toEqual(recorded);
+                expect(waitForFinishSpy).toBeCalledWith({ waitSecs: 10, timeoutSecs: 'noTimeout' });
+                expect(await getRegistry(actor)).toEqual({ runs: { [key]: { ...recorded, status: 'SUCCEEDED' } } });
             },
-        });
-    });
-
-    test.each(['ABORTED', 'TIMED-OUT'] as const)(
-        'start() resurrects a tracked run in the %s status with the resurrect options of the call',
-        async (status) => {
-            await newActor().start(actId, input, { runName });
-            startSpy.mockClear();
-            getSpy.mockResolvedValue({ ...startedRun, status });
-
-            const actor = newActor();
-            const run = await actor.start(actId, input, {
-                runName,
-                build: 'beta',
-                memory: 1024,
-                timeout: 60,
-                webhooks: [],
-            });
-
-            expect(startSpy).not.toBeCalled();
-            expect(resurrectSpy).toBeCalledWith({ build: 'beta', memory: 1024, runTimeoutSecs: 60 });
-            expect(run).toEqual(startedRun);
-            expect(await getChildRunLedger(actor)).toEqual({ [runName]: { ...stored, history: [] } });
-        },
-    );
-
-    test.each([
-        ['ABORTING', 'ABORTED'],
-        ['TIMING-OUT', 'TIMED-OUT'],
-    ] as const)(
-        'start() waits for a tracked run in the %s status to finish before resurrecting it',
-        async (status, finalStatus) => {
-            await newActor().start(actId, input, { runName });
-            startSpy.mockClear();
-            getSpy.mockResolvedValue({ ...startedRun, status });
-            waitForFinishSpy.mockResolvedValue({ ...startedRun, status: finalStatus });
-
-            await newActor().start(actId, input, { runName });
-
-            expect(waitForFinishSpy).toBeCalledTimes(1);
-            expect(resurrectSpy).toBeCalledTimes(1);
-            expect(startSpy).not.toBeCalled();
-        },
-    );
-
-    test("start() resurrects a tracked run with the remaining time of this run with `timeout: 'inherit'`", async () => {
-        await newActor().start(actId, input, { runName });
-        getSpy.mockResolvedValue({ ...startedRun, status: 'TIMED-OUT' });
-        vitest.setSystemTime(startedAt);
-        process.env[APIFY_ENV_VARS.IS_AT_HOME] = '1';
-        process.env[ACTOR_ENV_VARS.TIMEOUT_AT] = new Date(startedAt.getTime() + 60_000).toISOString();
-        onTestFinished(() => {
-            delete process.env[APIFY_ENV_VARS.IS_AT_HOME];
-            delete process.env[ACTOR_ENV_VARS.TIMEOUT_AT];
-            vitest.useRealTimers();
-        });
-
-        await newActor().start(actId, input, { runName, timeout: 'inherit' });
-
-        expect(resurrectSpy).toBeCalledWith(expect.objectContaining({ runTimeoutSecs: 60 }));
-    });
-
-    test('start() starts a new run when the tracked run no longer exists and records the old one as lost', async () => {
-        await newActor().start(actId, input, { runName });
-        startSpy.mockClear();
-        getSpy.mockResolvedValue(undefined);
-        startSpy.mockResolvedValue({ ...startedRun, id: 'replacement-run' });
-
-        const actor = newActor();
-        await actor.start(actId, input, { runName });
-
-        expect(startSpy).toBeCalledTimes(1);
-        expect(getSpy).toBeCalledTimes(13);
-        expect(sleep).toBeCalledWith(250);
-        expect((await getChildRunLedger(actor))![runName].history).toEqual([{ ...trackedInfo, status: 'LOST' }]);
-    });
-
-    test('start() looks a missing tracked run up again, as it may not have reached every API replica yet', async () => {
-        await newActor().start(actId, input, { runName });
-        startSpy.mockClear();
-        getSpy.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
-
-        const run = await newActor().start(actId, input, { runName });
-
-        expect(run).toEqual(startedRun);
-        expect(getSpy).toBeCalledTimes(3);
-        expect(startSpy).not.toBeCalled();
-    });
-
-    test('repeated replacements accumulate in the history, oldest first', async () => {
-        const actor = newActor();
-        await actor.start(actId, input, { runName });
-        getSpy.mockResolvedValue({ ...startedRun, status: 'FAILED' });
-        startSpy.mockResolvedValueOnce({ ...startedRun, id: 'second' });
-        await actor.start(actId, input, { runName });
-        getSpy.mockResolvedValue({ ...startedRun, id: 'second', status: 'FAILED' });
-        startSpy.mockResolvedValueOnce({ ...startedRun, id: 'third' });
-        await actor.start(actId, input, { runName });
-
-        const tracked = (await getChildRunLedger(actor))![runName];
-        expect(tracked.runId).toBe('third');
-        expect(tracked.history.map(({ runId, status }) => [runId, status])).toEqual([
-            [startedRun.id, 'FAILED'],
-            ['second', 'FAILED'],
-        ]);
-    });
-
-    test('start() tracks different run names independently', async () => {
-        const actor = newActor();
-        startSpy.mockResolvedValueOnce({ ...startedRun, id: 'first' }).mockResolvedValueOnce({
-            ...startedRun,
-            id: 'second',
-        });
-
-        await Promise.all([actor.start(actId, input, { runName: 'a' }), actor.start(actId, input, { runName: 'b' })]);
-
-        expect(Object.fromEntries(Object.entries(actor.childRuns).map(([name, { id }]) => [name, id]))).toEqual({
-            a: 'first',
-            b: 'second',
-        });
-    });
-
-    test('childRuns returns a client for the current run under each name', async () => {
-        const actor = newActor();
-        await actor.start(actId, input, { runName });
-        getSpy.mockResolvedValue({ ...startedRun, status: 'FAILED' });
-        startSpy.mockResolvedValueOnce({ ...startedRun, id: 'replacement-run' });
-        await actor.start(actId, input, { runName });
-
-        const runClient = actor.childRuns[runName];
-
-        expect(runClient.id).toBe('replacement-run');
-        expect(await runClient.waitForFinish()).toEqual(finishedRun);
-    });
-
-    test('init() loads the child runs tracked before a migration', async () => {
-        await newActor().start(actId, input, { runName });
-
-        const actor = newActor();
-        await actor.init();
-
-        expect(Object.keys(actor.childRuns)).toEqual([runName]);
-        expect(actor.childRuns[runName].id).toBe(startedRun.id);
-    });
-
-    test('init() throws when the stored child runs are malformed', async () => {
-        await (await newActor().openKeyValueStore()).setValue('APIFY_ACTOR_CHILD_RUNS', { [runName]: { runId: 42 } });
-
-        await expect(newActor().init()).rejects.toThrow(/APIFY_ACTOR_CHILD_RUNS.*malformed/);
-    });
-
-    test('childRuns uses the token a run was started with in this process', async () => {
-        await newActor().start(actId, input, { runName: 'before-migration' });
-
-        const actor = newActor();
-        await actor.init();
-        await actor.start(actId, input, { runName: 'custom-token', token: 'custom-token' });
-
-        expect(actor.childRuns['before-migration'].apifyClient).toBe(actor.apifyClient);
-        expect(actor.childRuns['custom-token'].apifyClient.token).toBe('custom-token');
-    });
-
-    test('childRuns warns when accessed before init()', () => {
-        const warningSpy = vitest.spyOn(log, 'warning');
-
-        expect(newActor().childRuns).toEqual({});
-        expect(warningSpy).toHaveBeenCalledWith(expect.stringContaining('Actor.init()'));
-    });
-
-    test('reusing a run name for a different Actor in the same process throws', async () => {
-        const actor = newActor();
-        await actor.start(actId, input, { runName });
-
-        await expect(actor.start('other-actor', input, { runName })).rejects.toThrow(/already used/);
-        await expect(actor.callTask(taskId, input, { runName })).rejects.toThrow(/already used/);
-        expect(startSpy).toBeCalledTimes(1);
-    });
-
-    test('reusing a run name with a different input in the same process throws', async () => {
-        const actor = newActor();
-        await actor.start(actId, input, { runName });
-
-        await expect(actor.start(actId, { foo: 'baz' }, { runName })).rejects.toThrow(/already used/);
-    });
-
-    test('reusing a run name with an equivalent input in the same process deduplicates the run', async () => {
-        const actor = newActor();
-        await actor.start(actId, { a: 1, b: { c: 2, d: 3 } }, { runName });
-
-        await actor.start(actId, { b: { d: 3, c: 2 }, a: 1 }, { runName });
-
-        expect(startSpy).toBeCalledTimes(1);
-    });
-
-    test('reusing a run name with a different input after a migration throws', async () => {
-        await newActor().start(actId, input, { runName });
-
-        await expect(newActor().start(actId, { foo: 'baz' }, { runName })).rejects.toThrow(/already used/);
-        expect(startSpy).toBeCalledTimes(1);
-    });
-
-    test('reusing a run name with the same input after a migration deduplicates the run', async () => {
-        await newActor().start(actId, { a: 1, b: 2 }, { runName });
-
-        await newActor().start(actId, { b: 2, a: 1 }, { runName });
-
-        expect(startSpy).toBeCalledTimes(1);
-    });
-
-    test('reusing a run name with a different input throws when the tracked run would be resurrected', async () => {
-        const actor = newActor();
-        await actor.start(actId, input, { runName });
-        getSpy.mockResolvedValue({ ...startedRun, status: 'ABORTED' });
-
-        await expect(actor.start(actId, { foo: 'baz' }, { runName })).rejects.toThrow(/already used/);
-        expect(resurrectSpy).not.toBeCalled();
-    });
-
-    test('reusing a run name with a different input is allowed when the tracked run is replaced', async () => {
-        const actor = newActor();
-        await actor.start(actId, input, { runName });
-        getSpy.mockResolvedValue({ ...startedRun, status: 'FAILED' });
-
-        await actor.start(actId, { foo: 'baz' }, { runName });
-
-        expect(startSpy).toBeCalledTimes(2);
-    });
-
-    test('call() waits for a new run started with a run name', async () => {
-        const actor = newActor();
-
-        const run = await actor.call(actId, input, { runName, waitSecs: 10 });
-
-        expect(run).toEqual(finishedRun);
-        expect(startSpy).toBeCalledWith(input, expect.objectContaining({ timeoutSecs: 'noTimeout' }));
-        expect(waitForFinishSpy).toBeCalledWith({ waitSecs: 10, timeoutSecs: 'noTimeout' });
-        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: undefined });
-    });
-
-    test('call() with a run name forwards the signal and request timeout like `ActorClient.call`', async () => {
-        const { signal } = new AbortController();
-
-        await newActor().call(actId, input, { runName, signal, timeoutSecs: 30 });
-
-        expect(startSpy).toBeCalledWith(input, expect.objectContaining({ signal, timeoutSecs: 30 }));
-        expect(getStreamedLogSpy).toBeCalledWith(expect.objectContaining({ signal }));
-        expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
-    });
-
-    test('call() waits for the tracked run instead of starting a new one', async () => {
-        await newActor().start(actId, input, { runName });
-        startSpy.mockClear();
-
-        const actor = newActor();
-        const run = await actor.call(actId, input, { runName });
-
-        expect(run).toEqual(finishedRun);
-        expect(startSpy).not.toBeCalled();
-        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: undefined });
-        expect((await getChildRunLedger(actor))![runName].status).toBe('SUCCEEDED');
-    });
-
-    test('call() waits for a resurrected run and continues its log after the last redirected line', async () => {
-        getStreamedLogSpy.mockResolvedValue(streamedLogRedirectedUntil(lastRedirectedAt));
-        await newActor().call(actId, input, { runName });
-        startSpy.mockClear();
-        getSpy.mockResolvedValue({ ...startedRun, status: 'ABORTED' });
-
-        const run = await newActor().call(actId, input, { runName });
-
-        expect(run).toEqual(finishedRun);
-        expect(startSpy).not.toBeCalled();
-        expect(resurrectSpy).toBeCalledWith(expect.objectContaining({ timeoutSecs: 'noTimeout' }));
-        expect(getStreamedLogSpy).toHaveBeenLastCalledWith(
-            expect.objectContaining({ since: new Date(lastRedirectedAt.getTime() + 1) }),
         );
-    });
 
-    test('call() records the last redirected log line once the redirect stops', async () => {
-        const streamedLog = streamedLogRedirectedUntil(undefined);
-        getStreamedLogSpy.mockResolvedValue(streamedLog);
-        // The last lines are redirected only while the redirect is being stopped.
-        streamedLog.stop.mockImplementation(async () => {
-            streamedLog.lastRedirectedAt = lastRedirectedAt;
-        });
-        const actor = newActor();
-
-        await actor.call(actId, input, { runName });
-
-        expect((await getChildRunLedger(actor))![runName].logRedirectedAt).toBe(lastRedirectedAt.toISOString());
-    });
-
-    test('call() that redirects no log line keeps the one recorded before', async () => {
-        getStreamedLogSpy.mockResolvedValue(streamedLogRedirectedUntil(lastRedirectedAt));
-        await newActor().call(actId, input, { runName });
-        getStreamedLogSpy.mockResolvedValue(streamedLogRedirectedUntil(undefined));
-
-        const actor = newActor();
-        await actor.call(actId, input, { runName });
-
-        expect((await getChildRunLedger(actor))![runName].logRedirectedAt).toBe(lastRedirectedAt.toISOString());
-    });
-
-    test('call() records the last redirected log line when waiting for the run fails', async () => {
-        getStreamedLogSpy.mockResolvedValue(streamedLogRedirectedUntil(lastRedirectedAt));
-        waitForFinishSpy.mockRejectedValue(new Error('boom'));
-        const actor = newActor();
-
-        await expect(actor.call(actId, input, { runName })).rejects.toThrow('boom');
-
-        expect((await getChildRunLedger(actor))![runName].logRedirectedAt).toBe(lastRedirectedAt.toISOString());
-    });
-
-    test('the `persistState` event records the last redirected log line while call() still waits', async () => {
-        const streamedLog = streamedLogRedirectedUntil(undefined);
-        getStreamedLogSpy.mockResolvedValue(streamedLog);
-        const { promise: runFinished, resolve: finishRun } = Promise.withResolvers<ActorRun>();
-        waitForFinishSpy.mockReturnValue(runFinished);
-        const { actor, events } = createIsolatedActor({ storageClient: storage });
-        await actor.init({ gracefulShutdown: false });
-
-        const call = actor.call(actId, input, { runName });
-        await vitest.waitFor(() => expect(streamedLog.start).toBeCalled());
-        streamedLog.lastRedirectedAt = lastRedirectedAt;
-        events.emit(ACTOR_EVENT_NAMES.PERSIST_STATE, { isMigrating: true });
-        await events.waitForAllListenersToComplete();
-        const ledgerWhileWaiting = await getChildRunLedger(actor);
-        finishRun(finishedRun);
-        await call;
-
-        expect(ledgerWhileWaiting![runName]).toMatchObject({
-            status: 'RUNNING',
-            logRedirectedAt: lastRedirectedAt.toISOString(),
-        });
-    });
-
-    test('the log redirect of a replaced run is not recorded under its name', async () => {
-        const streamedLog = streamedLogRedirectedUntil(undefined);
-        getStreamedLogSpy.mockResolvedValue(streamedLog);
-        const { promise: runFinished, resolve: finishRun } = Promise.withResolvers<ActorRun>();
-        waitForFinishSpy.mockReturnValueOnce(runFinished);
-        const actor = newActor();
-
-        const call = actor.call(actId, input, { runName });
-        await vitest.waitFor(() => expect(streamedLog.start).toBeCalled());
-        // The run fails, and a start under the same name replaces it.
-        getSpy.mockResolvedValue({ ...startedRun, status: 'FAILED' });
-        startSpy.mockResolvedValue({ ...startedRun, id: 'replacement-run' });
-        await actor.start(actId, input, { runName });
-        streamedLog.lastRedirectedAt = lastRedirectedAt;
-        finishRun({ ...startedRun, status: 'FAILED' } as ActorRun);
-        await call;
-
-        const tracked = (await getChildRunLedger(actor))![runName];
-        expect(tracked.runId).toBe('replacement-run');
-        expect(tracked.logRedirectedAt).toBeUndefined();
-    });
-
-    test('call() stops the log stream when waiting for the run fails', async () => {
-        const streamedLog = { start: vitest.fn(), stop: vitest.fn().mockResolvedValue(undefined) };
-        getStreamedLogSpy.mockResolvedValue(streamedLog as any);
-        waitForFinishSpy.mockRejectedValue(new Error('boom'));
-
-        await expect(newActor().call(actId, input, { runName })).rejects.toThrow('boom');
-
-        expect(streamedLog.start).toBeCalledTimes(1);
-        expect(streamedLog.stop).toBeCalledTimes(1);
-    });
-
-    test('call() without a run name uses `ActorClient.call`', async () => {
-        const callSpy = vitest.spyOn(ActorClient.prototype, 'call').mockResolvedValue(finishedRun);
-
-        await newActor().call(actId, input);
-
-        expect(callSpy).toBeCalledTimes(1);
-        expect(startSpy).not.toBeCalled();
-    });
-
-    test('startTask() returns the tracked run instead of starting a new one', async () => {
-        await newActor().startTask(taskId, input, { runName });
-        taskStartSpy.mockClear();
-
-        const actor = newActor();
-        const run = await actor.startTask(taskId, input, { runName });
-
-        expect(run).toEqual(startedRun);
-        expect(taskStartSpy).not.toBeCalled();
-        expect(await getChildRunLedger(actor)).toEqual({ [runName]: { ...stored, history: [] } });
-    });
-
-    test('callTask() deduplicates the tracked run instead of starting a new one', async () => {
-        await newActor().callTask(taskId, input, { runName });
-        expect(taskStartSpy).toBeCalledTimes(1);
-        taskStartSpy.mockClear();
-
-        const actor = newActor();
-        const run = await actor.callTask(taskId, input, { runName, waitSecs: 5 });
-
-        expect(run).toEqual(finishedRun);
-        expect(taskStartSpy).not.toBeCalled();
-        expect(waitForFinishSpy).toHaveBeenLastCalledWith({ waitSecs: 5, timeoutSecs: 'noTimeout' });
-        expect((await getChildRunLedger(actor))![runName].status).toBe('SUCCEEDED');
-    });
-
-    test('callTask() with a run name forwards the signal and request timeout like `TaskClient.call`', async () => {
-        const { signal } = new AbortController();
-
-        await newActor().callTask(taskId, input, { runName, signal, timeoutSecs: 30 });
-
-        expect(taskStartSpy).toBeCalledWith(input, expect.objectContaining({ signal, timeoutSecs: 30 }));
-        expect(getStreamedLogSpy).toBeCalledWith(expect.objectContaining({ signal }));
-        expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
-    });
-
-    test('callTask() with a run name redirects the whole log of a new run', async () => {
-        await newActor().callTask(taskId, input, { runName });
-
-        expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: undefined });
-    });
-
-    test('callTask() with a run name passes `log` to the log redirect and not to the start of the task', async () => {
-        await newActor().callTask(taskId, input, { runName, log: null });
-
-        expect(getStreamedLogSpy).toBeCalledWith({ toLog: null, since: undefined });
-        expect(taskStartSpy.mock.calls[0][1]).not.toHaveProperty('log');
-    });
-
-    describe.each([
-        { method: 'call', id: actId },
-        { method: 'callTask', id: taskId },
-    ] as const)('$method() with a run name', ({ method, id }) => {
-        test('continues the log redirect after the line recorded by an earlier call', async () => {
-            getStreamedLogSpy.mockResolvedValue(streamedLogRedirectedUntil(lastRedirectedAt));
-            const earlierActor = newActor();
-            await earlierActor[method](id, input, { runName });
-            expect((await getChildRunLedger(earlierActor))![runName].logRedirectedAt).toBe(
-                lastRedirectedAt.toISOString(),
-            );
-
-            await newActor()[method](id, input, { runName });
-
-            expect(getStreamedLogSpy).toHaveBeenLastCalledWith({
-                toLog: undefined,
-                since: new Date(lastRedirectedAt.getTime() + 1),
-            });
-        });
-
-        test('waits for the run without its log when the log redirect cannot be set up', async () => {
-            const warningSpy = vitest.spyOn(log, 'warning').mockImplementation(() => {});
-            getStreamedLogSpy.mockRejectedValue(new Error('Insufficient permissions.'));
-
-            const run = await newActor()[method](id, input, { runName });
-
-            expect(run).toEqual(finishedRun);
-            expect(warningSpy).toBeCalledWith(
-                'Waiting for run child-run without log redirection, which could not be set up: Insufficient permissions.',
-            );
-        });
-
-        test('rejects with the reason of an abort during the set up of the log redirect, without a warning', async () => {
-            const warningSpy = vitest.spyOn(log, 'warning').mockImplementation(() => {});
-            const controller = new AbortController();
-            getStreamedLogSpy.mockImplementation(async () => {
-                controller.abort(new Error('shutting down'));
-                throw controller.signal.reason;
-            });
-            waitForFinishSpy.mockImplementation(async () => {
-                throw controller.signal.reason;
-            });
-
-            await expect(newActor()[method](id, input, { runName, signal: controller.signal })).rejects.toThrow(
-                'shutting down',
-            );
-            expect(warningSpy).not.toBeCalled();
-        });
-
-        test('redirects the log of a run once for concurrent calls', async () => {
-            const streamedLog = streamedLogRedirectedUntil(undefined);
-            getStreamedLogSpy.mockResolvedValue(streamedLog);
-            const { promise: runFinished, resolve: finishRun } = Promise.withResolvers<ActorRun>();
-            waitForFinishSpy.mockReturnValue(runFinished);
+        test('a child run started before init() is not recorded and does not open the storage', async () => {
+            const openSpy = vitest.spyOn(KeyValueStore, 'open');
             const actor = newActor();
 
-            const calls = [actor[method](id, input, { runName }), actor[method](id, input, { runName })];
-            await vitest.waitFor(() => expect(waitForFinishSpy).toBeCalledTimes(2));
-            finishRun(finishedRun);
-            const runs = await Promise.all(calls);
+            expect(await actor.start(actId, input)).toEqual(startedRun);
 
-            expect(runs).toEqual([finishedRun, finishedRun]);
-            expect(getStreamedLogSpy).toBeCalledTimes(1);
+            expect(openSpy).not.toBeCalled();
+            await actor.init({ gracefulShutdown: false });
+            expect(await getRegistry(actor)).toBeNull();
+        });
+
+        test('a failed write of the registry is logged, and the next write saves the run too', async () => {
+            const exceptionSpy = vitest.spyOn(log, 'exception');
+            const { actor } = await newInitializedActor();
+            startRuns('first', 'second');
+            vitest.spyOn(KeyValueStore.prototype, 'setValue').mockRejectedValueOnce(new Error('boom'));
+
+            expect((await actor.start(actId, input)).id).toBe('first');
+            expect(exceptionSpy).toBeCalledWith(expect.any(Error), 'Failed to write the child run registry');
+
+            await actor.start(actId, input);
+            expect(Object.keys((await getRegistry(actor))!.runs)).toEqual(['run:first', 'run:second']);
+        });
+
+        test('call() streams the log of the run and forwards the signal and request timeout like `ActorClient.call`', async () => {
+            const { signal } = new AbortController();
+            const streamedLog = { start: vitest.fn(), stop: vitest.fn().mockResolvedValue(undefined) };
+            getStreamedLogSpy.mockResolvedValue(streamedLog as any);
+
+            await newActor().call(actId, input, { signal, timeoutSecs: 30 });
+
+            expect(startSpy).toBeCalledWith(input, expect.objectContaining({ signal, timeoutSecs: 30 }));
+            expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, signal });
+            expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
+            expect(streamedLog.start).toBeCalledTimes(1);
             expect(streamedLog.stop).toBeCalledTimes(1);
+        });
+
+        test('call() stops the log stream when waiting for the run fails', async () => {
+            const streamedLog = { start: vitest.fn(), stop: vitest.fn().mockResolvedValue(undefined) };
+            getStreamedLogSpy.mockResolvedValue(streamedLog as any);
+            waitForFinishSpy.mockRejectedValue(new Error('boom'));
+
+            await expect(newActor().call(actId, input)).rejects.toThrow('boom');
+
+            expect(streamedLog.stop).toBeCalledTimes(1);
+        });
+
+        test('callTask() streams the log of the run and forwards the signal and request timeout like `TaskClient.call`', async () => {
+            const { signal } = new AbortController();
+
+            await newActor().callTask(taskId, input, { signal, timeoutSecs: 30, log: null });
+
+            expect(taskStartSpy).toBeCalledWith(input, expect.not.objectContaining({ log: null }));
+            expect(taskStartSpy).toBeCalledWith(input, expect.objectContaining({ signal, timeoutSecs: 30 }));
+            expect(getStreamedLogSpy).toBeCalledWith({ toLog: null, signal });
+            expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
+        });
+
+        test('call() waits for the run without its log when the log redirect cannot be set up', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            getStreamedLogSpy.mockRejectedValue(new Error('boom'));
+
+            expect(await newActor().call(actId, input)).toEqual(finishedRun);
+
+            expect(warningSpy).toBeCalledWith(expect.stringContaining('without log redirection'));
+        });
+
+        test('init() throws when the recorded child runs are malformed', async () => {
+            await storeRegistry({ runs: { [key]: { runId: 42 } } });
+
+            await expect(newActor().init()).rejects.toThrow(/APIFY_ACTOR_CHILD_RUNS.*malformed/);
+        });
+
+        test('the records and members this SDK does not know are kept', async () => {
+            const unknown = {
+                runs: { 'other:x': { runId: 'other-run', status: 'RUNNING', abortWithParent: false, extra: 1 } },
+                version: 2,
+            };
+            await storeRegistry(unknown);
+
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, input);
+
+            expect(await getRegistry(actor)).toEqual({ ...unknown, runs: { ...unknown.runs, [key]: recorded } });
+            expect((await actor.childRuns()).map(({ id }) => id)).toEqual(['other-run', startedRun.id]);
+        });
+    });
+
+    describe('childRuns()', () => {
+        test('returns a client for each child run, in the order they were recorded', async () => {
+            const { actor } = await newInitializedActor();
+            startRuns('first');
+            taskStartSpy.mockResolvedValueOnce({ ...startedRun, id: 'second' });
+            await actor.start(actId, input);
+            await actor.startTask(taskId, input, { abortWithParent: true });
+
+            const childRuns = await actor.childRuns();
+
+            expect(childRuns.map(({ id, abortWithParent }) => [id, abortWithParent])).toEqual([
+                ['first', false],
+                ['second', true],
+            ]);
+            expect(childRuns[0]).toBeInstanceOf(RunClient);
+            expect(await childRuns[0].waitForFinish()).toEqual(finishedRun);
+        });
+
+        test('returns the child runs recorded before a migration', async () => {
+            await startInEarlierProcess();
+
+            const { actor } = await newInitializedActor();
+
+            expect((await actor.childRuns()).map(({ id }) => id)).toEqual([startedRun.id]);
+        });
+
+        test('uses the token a run was started with in this process', async () => {
+            startRuns('before-migration', 'custom-token');
+            await startInEarlierProcess();
+
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, input, { token: 'custom-token' });
+
+            const [beforeMigration, customToken] = await actor.childRuns();
+            expect(beforeMigration.apifyClient).toBe(actor.apifyClient);
+            expect(customToken.apifyClient.token).toBe('custom-token');
+        });
+
+        test('warns when called before init()', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+
+            expect(await newActor().childRuns()).toEqual([]);
+            expect(warningSpy).toHaveBeenCalledWith(expect.stringContaining('Actor.init()'));
         });
     });
 
     describe('abortWithParent', () => {
         let abortSpy: MockInstance;
 
-        const newInitializedActor = async () => {
-            const { actor, events } = createIsolatedActor({ storageClient: storage });
-            await actor.init({ gracefulShutdown: false });
-            return { actor, events };
-        };
         const abortParent = async (events: PlatformEventManager) => {
             events.emit(ACTOR_EVENT_NAMES.ABORTING);
             await events.waitForAllListenersToComplete();
@@ -644,48 +249,24 @@ describe('child run tracking with `runName`', () => {
                 .mockResolvedValue({ ...startedRun, status: 'ABORTING' } as ActorRun);
         });
 
-        test.each(['start', 'call', 'startTask', 'callTask'] as const)(
-            '%s() with `abortWithParent` throws without a run name',
-            async (method) => {
-                await expect(newActor()[method](actId, input, { abortWithParent: true })).rejects.toThrow(
-                    /requires `runName`/,
-                );
-                expect(startSpy).not.toBeCalled();
-                expect(taskStartSpy).not.toBeCalled();
-            },
-        );
-
         test('aborting the parent gracefully aborts only the child runs started with `abortWithParent`', async () => {
             const { actor, events } = await newInitializedActor();
-            startSpy.mockResolvedValueOnce({ ...startedRun, id: 'with' }).mockResolvedValueOnce({
-                ...startedRun,
-                id: 'without',
-            });
-            await actor.start(actId, input, { runName: 'with', abortWithParent: true });
-            await actor.start(actId, input, { runName: 'without' });
+            startRuns('with');
+            taskStartSpy.mockResolvedValueOnce({ ...startedRun, id: 'without' });
+            await actor.start(actId, input, { abortWithParent: true });
+            await actor.startTask(taskId, input);
 
             await abortParent(events);
 
             expect(abortSpy).toBeCalledTimes(1);
             expect(abortSpy).toBeCalledWith({ gracefully: true });
             expect(abortedRunIds()).toEqual(['with']);
-            const ledger = await getChildRunLedger(actor);
-            expect([ledger!.with.abortWithParent, ledger!.without.abortWithParent]).toEqual([true, false]);
+            const { runs } = (await getRegistry(actor))!;
+            expect([runs['run:with'].abortWithParent, runs['run:without'].abortWithParent]).toEqual([true, false]);
         });
 
-        test('the latest call under a run name sets `abortWithParent`', async () => {
-            const { actor, events } = await newInitializedActor();
-            await actor.start(actId, input, { runName });
-            await actor.start(actId, input, { runName, abortWithParent: true });
-
-            await abortParent(events);
-
-            expect(startSpy).toBeCalledTimes(1);
-            expect(abortedRunIds()).toEqual([startedRun.id]);
-        });
-
-        test('aborting the parent aborts a child run tracked before a migration', async () => {
-            await newActor().start(actId, input, { runName, abortWithParent: true });
+        test('aborting the parent aborts a child run recorded before a migration', async () => {
+            await startInEarlierProcess({ abortWithParent: true });
 
             const { events } = await newInitializedActor();
             await abortParent(events);
@@ -693,20 +274,24 @@ describe('child run tracking with `runName`', () => {
             expect(abortedRunIds()).toEqual([startedRun.id]);
         });
 
-        test('aborting the parent uses the token a child run was started with in this process', async () => {
-            startSpy.mockResolvedValueOnce({ ...startedRun, id: 'before-migration' });
-            await newActor().start(actId, input, { runName: 'before-migration', abortWithParent: true });
+        test('aborting the parent aborts a recorded run of a kind this SDK does not know', async () => {
+            await storeRegistry({
+                runs: { 'other:x': { runId: 'other-run', status: 'RUNNING', abortWithParent: true } },
+            });
 
-            const { actor, events } = await newInitializedActor();
-            startSpy.mockResolvedValueOnce({ ...startedRun, id: 'custom-token' });
-            await actor.start(actId, input, { runName: 'custom-token', token: 'custom-token', abortWithParent: true });
+            const { events } = await newInitializedActor();
             await abortParent(events);
 
-            const clients = new Map(
-                (abortSpy.mock.contexts as RunClient[]).map((runClient) => [runClient.id, runClient.apifyClient]),
-            );
-            expect(clients.get('before-migration')).toBe(actor.apifyClient);
-            expect(clients.get('custom-token')!.token).toBe('custom-token');
+            expect(abortedRunIds()).toEqual(['other-run']);
+        });
+
+        test('aborting the parent skips a child run whose recorded status is finished', async () => {
+            const { actor, events } = await newInitializedActor();
+            await actor.call(actId, input, { abortWithParent: true });
+
+            await abortParent(events);
+
+            expect(abortSpy).not.toBeCalled();
         });
 
         test.each([
@@ -716,7 +301,7 @@ describe('child run tracking with `runName`', () => {
             'removing all `aborting` listeners through %s keeps aborting the child runs started with `abortWithParent`',
             async (_, removeAll) => {
                 const { actor, events } = await newInitializedActor();
-                await actor.start(actId, input, { runName, abortWithParent: true });
+                await actor.start(actId, input, { abortWithParent: true });
                 const listener = vitest.fn();
                 actor.on(ACTOR_EVENT_NAMES.ABORTING, listener);
 
@@ -731,11 +316,10 @@ describe('child run tracking with `runName`', () => {
 
         test('a child run that fails to abort is logged and does not stop the others', async () => {
             const exceptionSpy = vitest.spyOn(log, 'exception');
+            const warningSpy = vitest.spyOn(log, 'warning');
             const { actor, events } = await newInitializedActor();
-            for (const id of ['broken', 'gone', 'healthy']) {
-                startSpy.mockResolvedValueOnce({ ...startedRun, id });
-                await actor.start(actId, input, { runName: id, abortWithParent: true });
-            }
+            startRuns('broken', 'gone', 'healthy');
+            for (let i = 0; i < 3; i++) await actor.start(actId, input, { abortWithParent: true });
             abortSpy.mockImplementation(async function (this: RunClient) {
                 if (this.id === 'broken') throw new Error('boom');
                 if (this.id === 'gone') throw new NotFoundError({ status: 404, data: {} } as any, 1);
@@ -746,41 +330,26 @@ describe('child run tracking with `runName`', () => {
 
             expect(abortedRunIds().sort()).toEqual(['broken', 'gone', 'healthy']);
             expect(exceptionSpy).toBeCalledTimes(1);
-            expect(exceptionSpy).toBeCalledWith(expect.any(Error), 'Failed to abort child run "broken"', {
-                runId: 'broken',
-            });
+            expect(exceptionSpy).toBeCalledWith(expect.any(Error), 'Failed to abort child run', { runId: 'broken' });
+            expect(warningSpy).toBeCalledWith('Child run to abort with the parent was not found', { runId: 'gone' });
         });
 
-        test('once the parent is aborting, a call with `abortWithParent` throws instead of resurrecting', async () => {
+        test('once the parent is aborting, a start with `abortWithParent` throws', async () => {
             const { actor, events } = await newInitializedActor();
-            await actor.start(actId, input, { runName, abortWithParent: true });
             await abortParent(events);
-            getSpy.mockResolvedValue({ ...startedRun, status: 'ABORTED' });
 
-            await expect(actor.call(actId, input, { runName, abortWithParent: true })).rejects.toThrow(/being aborted/);
-            await expect(actor.start(actId, input, { runName: 'other', abortWithParent: true })).rejects.toThrow(
-                /being aborted/,
-            );
-            expect(resurrectSpy).not.toBeCalled();
+            await expect(actor.start(actId, input, { abortWithParent: true })).rejects.toThrow(/being aborted/);
+            expect(startSpy).not.toBeCalled();
+
+            await actor.start(actId, input);
             expect(startSpy).toBeCalledTimes(1);
-
-            await actor.start(actId, input, { runName: 'other' });
-            expect(startSpy).toBeCalledTimes(2);
         });
 
         test('a child run whose start is in flight when the parent is aborted is aborted once started', async () => {
             const { actor, events } = await newInitializedActor();
-            let finishStart!: () => void;
-            const startCalled = new Promise<void>((resolve) => {
-                startSpy.mockImplementation(async () => {
-                    resolve();
-                    return new Promise((resolveStart) => {
-                        finishStart = () => resolveStart(startedRun);
-                    });
-                });
-            });
+            const { startCalled, finishStart } = holdStart();
 
-            const started = actor.start(actId, input, { runName, abortWithParent: true });
+            const started = actor.start(actId, input, { abortWithParent: true });
             await startCalled;
             events.emit(ACTOR_EVENT_NAMES.ABORTING);
             expect(abortSpy).not.toBeCalled();
@@ -793,7 +362,7 @@ describe('child run tracking with `runName`', () => {
 
         test('exit() waits for the child runs to be aborted', async () => {
             const { actor, events } = await newInitializedActor();
-            await actor.start(actId, input, { runName, abortWithParent: true });
+            await actor.start(actId, input, { abortWithParent: true });
             const order: string[] = [];
             abortSpy.mockImplementation(async () => {
                 await setTimeout(50);
@@ -810,7 +379,7 @@ describe('child run tracking with `runName`', () => {
 
         test('an `aborting` event that arrives while exit() closes the events still aborts the child runs', async () => {
             const { actor, events } = await newInitializedActor();
-            await actor.start(actId, input, { runName, abortWithParent: true });
+            await actor.start(actId, input, { abortWithParent: true });
             // The final `persistState` is emitted while the events are closing.
             actor.on(ACTOR_EVENT_NAMES.PERSIST_STATE, () => events.emit(ACTOR_EVENT_NAMES.ABORTING));
 
@@ -819,23 +388,369 @@ describe('child run tracking with `runName`', () => {
             expect(abortedRunIds()).toEqual([startedRun.id]);
         });
 
+        test.each([
+            ['exit()', async (actor: Actor) => actor.exit({ exit: false })],
+            ['exit() with a non-zero exit code', async (actor: Actor) => actor.exit({ exit: false, exitCode: 2 })],
+            ['fail()', async (actor: Actor) => actor.fail({ exit: false })],
+        ])('%s aborts the child runs started with `abortWithParent`', async (_, exit) => {
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, input, { abortWithParent: true });
+
+            await exit(actor);
+
+            expect(abortedRunIds()).toEqual([startedRun.id]);
+        });
+
+        test('after exit() that does not end the process, a child run with `abortWithParent` can start again and is aborted by the next exit', async () => {
+            const { actor } = await newInitializedActor();
+            startRuns('first', 'second');
+            await actor.start(actId, input, { abortWithParent: true });
+            await actor.exit({ exit: false });
+
+            await actor.start(actId, input, { abortWithParent: true });
+            await actor.exit({ exit: false });
+
+            expect(abortedRunIds()).toContain('second');
+        });
+
+        test('a child run is aborted only once, when the parent is aborted and fails', async () => {
+            const { actor, events } = await newInitializedActor();
+            await actor.start(actId, input, { abortWithParent: true });
+
+            await abortParent(events);
+            await actor.fail({ exit: false });
+
+            expect(abortSpy).toBeCalledTimes(1);
+        });
+
         test('the child runs are waited for to be aborted for a limited time only', async () => {
             const warningSpy = vitest.spyOn(log, 'warning');
             const { actor, events } = await newInitializedActor();
-            await actor.start(actId, input, { runName, abortWithParent: true });
+            await actor.start(actId, input, { abortWithParent: true });
             abortSpy.mockReturnValue(new Promise(() => {}));
 
             vitest.useFakeTimers();
-            try {
-                events.emit(ACTOR_EVENT_NAMES.ABORTING);
-                const completed = events.waitForAllListenersToComplete();
-                await vitest.advanceTimersByTimeAsync(ABORT_WITH_PARENT_TIMEOUT_MILLIS);
-                await completed;
-            } finally {
+            onTestFinished(() => {
                 vitest.useRealTimers();
-            }
+            });
+            events.emit(ACTOR_EVENT_NAMES.ABORTING);
+            const completed = events.waitForAllListenersToComplete();
+            await vitest.advanceTimersByTimeAsync(ABORT_WITH_PARENT_TIMEOUT_MILLIS);
+            await completed;
 
             expect(warningSpy).toBeCalledWith('Aborting the child runs with the parent timed out after 10s');
+        });
+
+        test.each(['start', 'call', 'startTask', 'callTask'] as const)(
+            '%s() with `abortWithParent` throws with a custom `token`',
+            async (method) => {
+                const { actor } = await newInitializedActor();
+
+                await expect(
+                    actor[method](actId, input, { token: 'custom-token', abortWithParent: true }),
+                ).rejects.toThrow(/cannot be combined with `token`/);
+                expect(startSpy).not.toBeCalled();
+                expect(taskStartSpy).not.toBeCalled();
+            },
+        );
+
+        test('a start with `abortWithParent` throws before init()', async () => {
+            await expect(newActor().start(actId, input, { abortWithParent: true })).rejects.toThrow(
+                /starts in `Actor.init\(\)`/,
+            );
+            expect(startSpy).not.toBeCalled();
+        });
+    });
+
+    describe.each([
+        ['reboot()', 'reboot' as const, async (actor: Actor) => actor.reboot({ customAfterSleepMillis: 0 })],
+        [
+            'metamorph()',
+            'metamorph' as const,
+            async (actor: Actor) => actor.metamorph('target-actor', undefined, { customAfterSleepMillis: 0 }),
+        ],
+    ])('%s', (_, clientMethod, restart) => {
+        let restartSpy: MockInstance;
+
+        beforeEach(() => {
+            process.env[ACTOR_ENV_VARS.RUN_ID] = 'parent-run';
+            restartSpy = vitest.spyOn(RunClient.prototype, clientMethod).mockResolvedValue(startedRun);
+        });
+
+        afterEach(() => {
+            delete process.env[APIFY_ENV_VARS.IS_AT_HOME];
+            delete process.env[ACTOR_ENV_VARS.RUN_ID];
+        });
+
+        /** Initializes the Actor locally, after which `reboot()` and `metamorph()` act as on the platform. */
+        const newActorAtHome = async () => {
+            const { actor } = await newInitializedActor();
+            process.env[APIFY_ENV_VARS.IS_AT_HOME] = '1';
+            return actor;
+        };
+
+        test('waits for a child run start in flight to be recorded', async () => {
+            const actor = await newActorAtHome();
+            const { startCalled, finishStart } = holdStart();
+            let recordedOnRestart: unknown;
+            restartSpy.mockImplementation(async () => {
+                recordedOnRestart = (await getRegistry(actor))?.runs[key];
+                return startedRun;
+            });
+
+            const started = actor.start(actId, input);
+            await startCalled;
+            const restarting = restart(actor);
+            await setTimeout(10);
+            expect(restartSpy).not.toBeCalled();
+            finishStart();
+            await Promise.all([started, restarting]);
+
+            expect(recordedOnRestart).toEqual(recorded);
+        });
+
+        test('waits for a child run start in flight for a limited time only', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            const actor = await newActorAtHome();
+            const { startCalled } = holdStart();
+            void actor.start(actId, input);
+            await startCalled;
+
+            vitest.useFakeTimers();
+            onTestFinished(() => {
+                vitest.useRealTimers();
+            });
+            const restarting = restart(actor);
+            await vitest.advanceTimersByTimeAsync(STARTS_IN_FLIGHT_TIMEOUT_MILLIS);
+            await restarting;
+
+            expect(restartSpy).toBeCalledTimes(1);
+            expect(warningSpy).toBeCalledWith('Waiting for the child runs being started timed out after 10s');
+        });
+    });
+
+    describe('trackChildRuns: false', () => {
+        test('the child runs are neither recorded nor read', async () => {
+            await storeRegistry('malformed');
+            const { actor } = await newInitializedActor({ trackChildRuns: false });
+
+            expect(await actor.start(actId, input)).toEqual(startedRun);
+            expect(await actor.call(actId, input)).toEqual(finishedRun);
+            expect(await getRegistry(actor)).toBe('malformed');
+        });
+
+        test.each([
+            ['`Actor.childRuns()`', async (actor: Actor) => actor.childRuns()],
+            ['`abortWithParent`', async (actor: Actor) => actor.start(actId, input, { abortWithParent: true })],
+        ])('%s throws', async (feature, use) => {
+            const { actor } = await newInitializedActor({ trackChildRuns: false });
+
+            await expect(use(actor)).rejects.toThrow(`${feature} requires child run tracking`);
+            expect(startSpy).not.toBeCalled();
+        });
+
+        test('`maxConcurrentChildRuns` throws', async () => {
+            const actor = newActor();
+            await expect(actor.init({ trackChildRuns: false, maxConcurrentChildRuns: 1 })).rejects.toThrow(
+                '`maxConcurrentChildRuns` requires child run tracking',
+            );
+            expect(actor.initialized).toBe(false);
+        });
+    });
+
+    describe('excessive child run warning', () => {
+        const storeRuns = async (count: number) =>
+            storeRegistry({
+                runs: Object.fromEntries(
+                    Array.from({ length: count }, (__, i) => [
+                        `run:${i}`,
+                        { runId: `${i}`, status: 'SUCCEEDED', abortWithParent: false },
+                    ]),
+                ),
+            });
+        const excessiveWarnings = (warningSpy: MockInstance) =>
+            warningSpy.mock.calls.filter(([message]) => String(message).startsWith('Too many child runs'));
+
+        test('is logged once, when the child runs first exceed the threshold', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            await storeRuns(EXCESSIVE_CHILD_RUNS_THRESHOLD);
+            const { actor } = await newInitializedActor();
+            expect(excessiveWarnings(warningSpy)).toEqual([]);
+
+            startRuns('first', 'second');
+            await actor.start(actId, input);
+            await actor.start(actId, input);
+
+            expect(excessiveWarnings(warningSpy)).toEqual([
+                [
+                    expect.stringMatching(
+                        /^Too many child runs \(51\).*trackChildRuns: false.*disableExcessiveChildRunWarning/,
+                    ),
+                ],
+            ]);
+        });
+
+        test('is logged when the recorded child runs already exceed the threshold', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            await storeRuns(EXCESSIVE_CHILD_RUNS_THRESHOLD + 1);
+
+            await newInitializedActor();
+
+            expect(excessiveWarnings(warningSpy)).toHaveLength(1);
+        });
+
+        test('is muted by `disableExcessiveChildRunWarning`', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            await storeRuns(EXCESSIVE_CHILD_RUNS_THRESHOLD + 1);
+
+            const { actor } = await newInitializedActor({ disableExcessiveChildRunWarning: true });
+            await actor.start(actId, input);
+
+            expect(excessiveWarnings(warningSpy)).toEqual([]);
+        });
+    });
+
+    describe('maxConcurrentChildRuns', () => {
+        const newLimitedActor = async (maxConcurrentChildRuns: number) => {
+            const { actor, events } = await newInitializedActor({ maxConcurrentChildRuns });
+            vitest.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+            onTestFinished(() => {
+                vitest.useRealTimers();
+            });
+            return { actor, events };
+        };
+        const finish = (...ids: string[]) =>
+            getSpy.mockImplementation(async function (this: RunClient) {
+                return { ...startedRun, id: this.id, status: ids.includes(this.id!) ? 'SUCCEEDED' : 'RUNNING' };
+            });
+
+        test.each([0, -1, 1.5])('init() throws for %s', async (maxConcurrentChildRuns) => {
+            const actor = newActor();
+            await expect(actor.init({ maxConcurrentChildRuns })).rejects.toThrow(/positive integer/);
+            expect(actor.initialized).toBe(false);
+        });
+
+        test('a start waits until an active child run finishes', async () => {
+            const { actor } = await newLimitedActor(1);
+            startRuns('a', 'b');
+            finish();
+            await actor.start(actId, input);
+
+            const second = actor.start(actId, input);
+            await vitest.advanceTimersByTimeAsync(5_000);
+            expect(startSpy).toBeCalledTimes(1);
+            // The recorded status of `a` is fetched again once it is older than 10 seconds.
+            expect(getSpy).not.toBeCalled();
+
+            finish('a');
+            await vitest.advanceTimersByTimeAsync(6_000);
+            expect((await second).id).toBe('b');
+        });
+
+        test('a start in flight counts against the limit', async () => {
+            const { actor } = await newLimitedActor(1);
+            const { finishStart } = holdStart({ ...startedRun, id: 'a' });
+            startRuns('b');
+            finish();
+
+            const first = actor.start(actId, input);
+            const second = actor.start(actId, input);
+            await vitest.advanceTimersByTimeAsync(1_000);
+            expect(startSpy).toBeCalledTimes(1);
+
+            finishStart();
+            await first;
+            finish('a');
+            await vitest.advanceTimersByTimeAsync(11_000);
+            expect((await second).id).toBe('b');
+        });
+
+        test('a run whose record is being written counts once', async () => {
+            const { actor } = await newInitializedActor({ maxConcurrentChildRuns: 2 });
+            startRuns('a', 'b');
+            let finishWrite!: () => void;
+            const writeStarted = new Promise<void>((resolve) => {
+                vitest.spyOn(KeyValueStore.prototype, 'setValue').mockImplementationOnce(async () => {
+                    resolve();
+                    return new Promise<void>((resolveWrite) => {
+                        finishWrite = resolveWrite;
+                    });
+                });
+            });
+
+            const first = actor.start(actId, input);
+            await writeStarted;
+            const second = actor.start(actId, input);
+
+            await vitest.waitFor(() => expect(startSpy).toBeCalledTimes(2));
+            finishWrite();
+            expect((await Promise.all([first, second])).map(({ id }) => id)).toEqual(['a', 'b']);
+        });
+
+        test('waiting starts are admitted in the order in which they arrived', async () => {
+            const { actor } = await newLimitedActor(1);
+            startRuns('a', 'b', 'c');
+            finish();
+            await actor.start(actId, input);
+
+            const order: string[] = [];
+            const second = actor.start(actId, input).then(({ id }) => order.push(id));
+            const third = actor.start(actId, input).then(({ id }) => order.push(id));
+            finish('a');
+            await vitest.advanceTimersByTimeAsync(11_000);
+            finish('a', 'b');
+            await vitest.advanceTimersByTimeAsync(11_000);
+            await Promise.all([second, third]);
+
+            expect(order).toEqual(['b', 'c']);
+        });
+
+        test('the statuses recorded by an earlier process are fetched before they are counted', async () => {
+            await storeRegistry({ runs: { 'run:a': { runId: 'a', status: 'RUNNING', abortWithParent: false } } });
+            const { actor } = await newLimitedActor(1);
+            startRuns('b');
+            finish('a');
+
+            expect((await actor.start(actId, input)).id).toBe('b');
+            expect((await getRegistry(actor))!.runs['run:a'].status).toBe('SUCCEEDED');
+        });
+
+        test('a run whose status fails to refresh counts as active', async () => {
+            await storeRegistry({ runs: { 'run:a': { runId: 'a', status: 'RUNNING', abortWithParent: false } } });
+            const warningSpy = vitest.spyOn(log, 'warning');
+            const { actor } = await newLimitedActor(1);
+            getSpy.mockRejectedValue(new Error('boom'));
+
+            const second = actor.start(actId, input);
+            await vitest.advanceTimersByTimeAsync(1_000);
+
+            expect(startSpy).not.toBeCalled();
+            expect(warningSpy).toBeCalledWith(expect.stringContaining('counting it as active'), expect.anything());
+            finish('a');
+            await vitest.advanceTimersByTimeAsync(11_000);
+            await second;
+        });
+
+        test('a run that the client is not allowed to read does not count', async () => {
+            await storeRegistry({ runs: { 'run:a': { runId: 'a', status: 'RUNNING', abortWithParent: false } } });
+            const { actor } = await newLimitedActor(1);
+            getSpy.mockRejectedValue(new ApifyApiError({ status: 401, data: {} } as any, 1));
+
+            await actor.start(actId, input);
+
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('a waiting start throws once the parent is being aborted', async () => {
+            const { actor, events } = await newLimitedActor(1);
+            finish();
+            await actor.start(actId, input);
+
+            const rejected = expect(actor.start(actId, input)).rejects.toThrow(/being aborted/);
+            events.emit(ACTOR_EVENT_NAMES.ABORTING);
+            await vitest.advanceTimersByTimeAsync(1_000);
+            await rejected;
+            expect(startSpy).toBeCalledTimes(1);
         });
     });
 });

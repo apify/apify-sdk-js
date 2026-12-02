@@ -1,5 +1,4 @@
 import type {
-    AbortableOptions,
     BatchAddRequestsResult,
     ProcessedRequest,
     QueueOperationInfo,
@@ -65,7 +64,7 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
         requests: RequestSchema[],
         options: RequestQueueOperationOptions = {},
     ): Promise<BatchAddRequestsResult> {
-        const { forefront = false, signal } = options;
+        const { forefront = false } = options;
         await (this.#initCachesPromise ??= this.initCaches());
 
         // Split the batch into requests we already know about (dedup them locally — a platform
@@ -95,7 +94,7 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
 
         let result: BatchAddRequestsResult = { processedRequests: [], unprocessedRequests: [] };
         if (newRequests.length > 0) {
-            result = await this.sendBatch(newRequests, forefront, signal);
+            result = await this.sendBatch(newRequests, forefront);
 
             // Commit the accepted requests to the local caches and the head estimate. The platform
             // response is authoritative — a request it reports as already handled (e.g. handled by
@@ -121,7 +120,7 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
         }
 
         result.processedRequests.push(...alreadyPresent);
-        this.finishBatchAdd(result);
+        this.recordAddedRequests(result);
         return result;
     }
 
@@ -144,8 +143,8 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
         return request;
     }
 
-    async fetchNextRequest({ signal }: AbortableOptions = {}): Promise<UpdateRequestSchema | undefined> {
-        await this.ensureHeadIsNonEmpty(signal);
+    async fetchNextRequest(): Promise<UpdateRequestSchema | undefined> {
+        await this.ensureHeadIsNonEmpty();
 
         while (this.#headIds.length > 0) {
             const id = this.#headIds.shift()!;
@@ -155,15 +154,7 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
             this.#inProgressIds.add(id);
             // Requests added by this client are served straight from the cache; only requests
             // discovered via `listHead` (added by another producer) need a round-trip.
-            let request: UpdateRequestSchema | undefined;
-            try {
-                request = this.#cachedRequests.get(id) ?? (await this.getRequestById(id, signal));
-            } catch (error) {
-                // Hand the request back, or it would stay in progress with nobody processing it.
-                this.#inProgressIds.delete(id);
-                this.#headIds.unshift(id);
-                throw error;
-            }
+            const request = this.#cachedRequests.get(id) ?? (await this.getRequestById(id));
             if (!request) {
                 this.#inProgressIds.delete(id);
                 continue;
@@ -180,20 +171,17 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
         return undefined;
     }
 
-    async markRequestAsHandled(
-        request: UpdateRequestSchema,
-        { signal }: AbortableOptions = {},
-    ): Promise<QueueOperationInfo | undefined> {
+    async markRequestAsHandled(request: UpdateRequestSchema): Promise<QueueOperationInfo | undefined> {
         const id = this.requestIdFromUniqueKey(request.uniqueKey);
         // Contract: marking a request that does not exist in the queue is a no-op — it must not be
         // added as a side effect (the platform update endpoint would upsert it).
-        if (!(await this.isKnownOrExists(id, signal))) {
+        if (!(await this.isKnownOrExists(id))) {
             this.#inProgressIds.delete(id);
             return undefined;
         }
 
         const handledAt = request.handledAt ?? new Date().toISOString();
-        const info = await this.updateRequestOnPlatform({ ...request, id, handledAt }, undefined, signal);
+        const info = await this.updateRequestOnPlatform({ ...request, id, handledAt });
 
         this.#inProgressIds.delete(id);
         this.#handledIds.add(id);
@@ -208,17 +196,17 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
         request: UpdateRequestSchema,
         options: RequestQueueOperationOptions = {},
     ): Promise<QueueOperationInfo | undefined> {
-        const { forefront = false, signal } = options;
+        const { forefront = false } = options;
         const id = this.requestIdFromUniqueKey(request.uniqueKey);
         // Same contract as `markRequestAsHandled` — never insert as a side effect.
-        if (!(await this.isKnownOrExists(id, signal))) {
+        if (!(await this.isKnownOrExists(id))) {
             this.#inProgressIds.delete(id);
             return undefined;
         }
 
         // Reclaiming returns the request to the queue for reprocessing.
         const reclaimed: UpdateRequestSchema = { ...request, id, handledAt: undefined };
-        const info = await this.updateRequestOnPlatform(reclaimed, forefront, signal);
+        const info = await this.updateRequestOnPlatform(reclaimed, forefront);
 
         this.#inProgressIds.delete(id);
         this.#handledIds.delete(id);
@@ -248,16 +236,16 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
         return (await this.isEmpty()) && this.#inProgressIds.size === 0;
     }
 
-    private async ensureHeadIsNonEmpty(signal?: AbortSignal): Promise<void> {
+    private async ensureHeadIsNonEmpty(): Promise<void> {
         if (this.#headIds.length <= 1) {
-            await this.listHead(signal);
+            await this.listHead();
         }
     }
 
-    private async listHead(signal?: AbortSignal): Promise<void> {
+    private async listHead(): Promise<void> {
         // The head read returns in-progress requests too, so fetch enough to find new ones.
         const limit = Math.min(MAX_HEAD_ITEMS, DESIRED_NEW_HEAD_ITEMS + this.#inProgressIds.size);
-        const head = await this.client.listHead({ limit, signal });
+        const head = await this.client.listHead({ limit });
         for (const item of head.items) {
             if (this.#inProgressIds.has(item.id) || this.#handledIds.has(item.id)) {
                 continue;
@@ -294,11 +282,11 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
         }
     }
 
-    private async isKnownOrExists(id: string, signal?: AbortSignal): Promise<boolean> {
+    private async isKnownOrExists(id: string): Promise<boolean> {
         if (this.#inProgressIds.has(id) || this.#handledIds.has(id) || this.#cachedRequests.get(id)) {
             return true;
         }
-        return (await this.getRequestById(id, signal)) !== undefined;
+        return (await this.getRequestById(id)) !== undefined;
     }
 
     private cacheRequest(request: UpdateRequestSchema): void {
