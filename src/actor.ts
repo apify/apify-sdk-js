@@ -199,9 +199,9 @@ export interface Timeout {
 
 export interface ChildRunOptions {
     /**
-     * Gracefully abort the child run when this run is gracefully aborted, or when it exits with a non-zero exit code
-     * (`Actor.fail()`, `Actor.exit()` with a non-zero `exitCode`, or an error thrown in `Actor.main()`). A hard abort,
-     * timeout or crash of this run leaves the child run running.
+     * Gracefully abort the child run when this run is gracefully aborted, or when it exits through `Actor.exit()`,
+     * `Actor.fail()` or `Actor.main()`, whatever the exit code. A hard abort, timeout or crash of this run leaves the
+     * child run running, and so does ending this run without `Actor.exit()`.
      *
      * Once this run is being aborted, a call with this option throws instead of starting a run. A finished child run
      * that is resurrected, e.g. with `resurrect()` on its client from `Actor.childRuns()`, keeps its finished status
@@ -412,7 +412,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
     #actorPromise?: Promise<ActorResource | undefined>;
 
-    /** Aborts the child runs started with `abortWithParent` on the `aborting` event, or on a non-zero exit. */
+    /** Aborts the child runs started with `abortWithParent` on the `aborting` event, or in `Actor.exit()`. */
     readonly #abortChildRunsWithParent = async () => this.#childRunTracker.abortRunsWithParent();
 
     /** How Apify platform request queues are consumed; set from {@link InitOptions.requestQueueAccess}. */
@@ -694,9 +694,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
             this.off(ACTOR_EVENT_NAMES.MIGRATING, this.#gracefulShutdownHandlers.migrating);
         }
 
-        if (options.exitCode !== EXIT_CODES.SUCCESS) {
-            await this.#abortChildRunsWithParent();
-        }
+        await this.#abortChildRunsWithParent();
 
         // Writes the charged event counts one last time, so that a resurrected run continues from them.
         await this.#chargingManager.teardown();

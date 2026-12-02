@@ -363,6 +363,7 @@ describe('child run tracking', () => {
         });
 
         test.each([
+            ['exit()', async (actor: Actor) => actor.exit({ exit: false })],
             ['exit() with a non-zero exit code', async (actor: Actor) => actor.exit({ exit: false, exitCode: 2 })],
             ['fail()', async (actor: Actor) => actor.fail({ exit: false })],
         ])('%s aborts the child runs started with `abortWithParent`', async (_, exit) => {
@@ -372,15 +373,6 @@ describe('child run tracking', () => {
             await exit(actor);
 
             expect(abortedRunIds()).toEqual([startedRun.id]);
-        });
-
-        test('exit() with a zero exit code does not abort the child runs', async () => {
-            const { actor } = await newInitializedActor();
-            await actor.start(actId, input, { abortWithParent: true });
-
-            await actor.exit({ exit: false });
-
-            expect(abortSpy).not.toBeCalled();
         });
 
         test('a child run is aborted only once, when the parent is aborted and fails', async () => {
