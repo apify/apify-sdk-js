@@ -147,13 +147,24 @@ describe('child run tracking', () => {
             expect(streamedLog.stop).toBeCalledTimes(1);
         });
 
-        test('callTask() forwards the signal and request timeout like `TaskClient.call`', async () => {
+        test('callTask() streams the log of the run and forwards the signal and request timeout like `TaskClient.call`', async () => {
             const { signal } = new AbortController();
 
-            await newActor().callTask(taskId, input, { signal, timeoutSecs: 30 });
+            await newActor().callTask(taskId, input, { signal, timeoutSecs: 30, log: null });
 
+            expect(taskStartSpy).toBeCalledWith(input, expect.not.objectContaining({ log: null }));
             expect(taskStartSpy).toBeCalledWith(input, expect.objectContaining({ signal, timeoutSecs: 30 }));
+            expect(getStreamedLogSpy).toBeCalledWith({ toLog: null, signal });
             expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
+        });
+
+        test('call() waits for the run without its log when the log redirect cannot be set up', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            getStreamedLogSpy.mockRejectedValue(new Error('boom'));
+
+            expect(await newActor().call(actId, input)).toEqual(finishedRun);
+
+            expect(warningSpy).toBeCalledWith(expect.stringContaining('without log redirection'));
         });
 
         test('init() throws when the recorded child runs are malformed', async () => {
