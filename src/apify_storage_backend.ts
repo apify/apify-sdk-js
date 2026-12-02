@@ -8,7 +8,6 @@ import type {
     StorageIdentifier,
 } from '@crawlee/types';
 import type { ApifyClient, KeyValueStoreClient } from 'apify-client';
-import { APIFY_ENV_VARS } from '@apify/consts';
 import log from '@apify/log';
 import { cryptoRandomObjectId } from '@apify/utilities';
 
@@ -214,7 +213,7 @@ export class ApifyStorageBackend implements StorageBackend {
         // The credentials are part of the key, so the same alias opened through two
         // differently-authenticated backends maps to two storages. The platform issues a new run token
         // on migration, reboot and resurrection, so the run's own token is identified by its user.
-        const runUserId = this.#client.token === process.env[APIFY_ENV_VARS.TOKEN] ? this.#config?.userId : undefined;
+        const runUserId = this.#client.token === this.#config?.token ? this.#config?.userId : undefined;
         const key = [type, alias, this.credentialsHash(runUserId)].join(',');
 
         return this.#aliasLock.runExclusive(async () => {
