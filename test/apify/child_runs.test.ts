@@ -512,9 +512,11 @@ describe('child run tracking', () => {
         });
 
         test('`maxConcurrentChildRuns` throws', async () => {
-            await expect(newActor().init({ trackChildRuns: false, maxConcurrentChildRuns: 1 })).rejects.toThrow(
+            const actor = newActor();
+            await expect(actor.init({ trackChildRuns: false, maxConcurrentChildRuns: 1 })).rejects.toThrow(
                 '`maxConcurrentChildRuns` requires child run tracking',
             );
+            expect(actor.initialized).toBe(false);
         });
     });
 
@@ -585,7 +587,9 @@ describe('child run tracking', () => {
             });
 
         test.each([0, -1, 1.5])('init() throws for %s', async (maxConcurrentChildRuns) => {
-            await expect(newActor().init({ maxConcurrentChildRuns })).rejects.toThrow(/positive integer/);
+            const actor = newActor();
+            await expect(actor.init({ maxConcurrentChildRuns })).rejects.toThrow(/positive integer/);
+            expect(actor.initialized).toBe(false);
         });
 
         test('a start waits until an active child run finishes', async () => {

@@ -92,14 +92,18 @@ export class ChildRunTracker {
         disableExcessiveChildRunWarning = false,
         maxConcurrentChildRuns,
     }: Pick<InitOptions, 'trackChildRuns' | 'disableExcessiveChildRunWarning' | 'maxConcurrentChildRuns'>) {
+        if (
+            maxConcurrentChildRuns != null &&
+            (!Number.isInteger(maxConcurrentChildRuns) || maxConcurrentChildRuns < 1)
+        ) {
+            throw new Error('`maxConcurrentChildRuns` must be a positive integer.');
+        }
+
         this.enabled = trackChildRuns;
         this.warnOnExcessiveRuns = !disableExcessiveChildRunWarning;
 
         if (maxConcurrentChildRuns != null) {
             this.assertEnabled('`maxConcurrentChildRuns`');
-            if (!Number.isInteger(maxConcurrentChildRuns) || maxConcurrentChildRuns < 1) {
-                throw new Error('`maxConcurrentChildRuns` must be a positive integer.');
-            }
             this.maxConcurrentRuns = maxConcurrentChildRuns;
         }
     }

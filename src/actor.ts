@@ -561,6 +561,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
             );
         }
 
+        this.#childRunTracker.configure(options);
         this.initialized = true;
 
         checkCrawleeVersion();
@@ -572,7 +573,6 @@ export class Actor<Data extends Dictionary = Dictionary> {
         serviceLocator.setConfiguration(this.configuration);
 
         this.#requestQueueAccess = options.requestQueueAccess ?? 'single';
-        this.#childRunTracker.configure(options);
 
         if (this.isAtHome()) {
             serviceLocator.setEventManager(this.eventManager);
