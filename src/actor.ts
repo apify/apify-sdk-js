@@ -117,6 +117,7 @@ export interface InitOptions {
      * @default 0
      */
     gracefulShutdownDelayMillis?: number;
+    // RFC §3.5: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#425f39950a2281058691f8627e786e06
     /**
      * Whether to record the child runs started by `Actor.start()`, `Actor.call()`, `Actor.startTask()` and
      * `Actor.callTask()` in the default key-value store. `Actor.childRuns()`, `abortWithParent` and
@@ -126,11 +127,13 @@ export interface InitOptions {
      * @default true
      */
     trackChildRuns?: boolean;
+    // RFC §3.5: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#425f39950a2281058691f8627e786e06
     /**
      * Whether to mute the warning logged once this run records more than 50 child runs.
      * @default false
      */
     disableExcessiveChildRunWarning?: boolean;
+    // RFC §5.1: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
     /**
      * Maximum number of child runs that can be active (`READY`, `RUNNING`, `ABORTING` or `TIMING-OUT`) at once. A call
      * of `Actor.start()`, `Actor.call()`, `Actor.startTask()` or `Actor.callTask()` that would start one more waits
@@ -198,6 +201,9 @@ export interface Timeout {
 }
 
 export interface ChildRunOptions {
+    // RFC §4.1: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
+    // RFC §4.2: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#422f39950a2281f9a3d8fb8b4b2f3840
+    // RFC §4.3: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
     /**
      * Gracefully abort the child run when this run is gracefully aborted, or when it exits through `Actor.exit()`,
      * `Actor.fail()` or `Actor.main()`, whatever the exit code. A hard abort, timeout or crash of this run leaves the
@@ -211,6 +217,7 @@ export interface ChildRunOptions {
     abortWithParent?: boolean;
 }
 
+// RFC §3.3: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#422f39950a228146a72acdc4b62bb221
 /**
  * Client for a child run, as returned by {@apilink Actor.childRuns}.
  */
@@ -694,6 +701,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
             this.off(ACTOR_EVENT_NAMES.MIGRATING, this.#gracefulShutdownHandlers.migrating);
         }
 
+        // RFC §4.2: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#422f39950a2281f9a3d8fb8b4b2f3840
         await this.#abortChildRunsWithParent();
 
         // Writes the charged event counts one last time, so that a resurrected run continues from them.
@@ -834,6 +842,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
+        // RFC §3.1: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
         // Like `ActorClient.call()`, but the run is recorded before it is waited for.
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...startOptions } = rest;
         const run = await this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
@@ -879,6 +888,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
+        // RFC §3.1: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
         return this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
             client.actor(actorId).start(input, { ...rest, runTimeoutSecs }),
         );
@@ -969,6 +979,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
+        // RFC §3.1: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
         // Like `TaskClient.call()`, but the run is recorded before it is waited for.
         const { waitSecs, timeoutSecs = 'noTimeout', signal, ...startOptions } = rest;
         const run = await this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
@@ -980,6 +991,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         return finishedRun;
     }
 
+    // RFC §3.3: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#422f39950a228146a72acdc4b62bb221
     /**
      * Returns a client for each child run started by `Actor.start()`, `Actor.call()`, `Actor.startTask()` or
      * `Actor.callTask()` after `Actor.init()`, in the order they were recorded, including the runs started before a
@@ -1027,6 +1039,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
+        // RFC §3.1: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
         return this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
             client.task(taskId).start(input, { ...rest, runTimeoutSecs }),
         );
@@ -1053,6 +1066,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
         const { customAfterSleepMillis = this.configuration.metamorphAfterSleepMillis, ...metamorphOpts } = options;
         const runId = this.configuration.actorRunId!;
+        // RFC §3.4: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
         // The target Actor would not know about a child run whose start is not recorded yet.
         await this.#childRunTracker.waitForStartsInFlight();
         await this.apifyClient.run(runId).metamorph(targetActorId, input, metamorphOpts);
@@ -1112,6 +1126,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         ).catch((err) => log.warning((err as Error).message));
 
         const runId = this.configuration.actorRunId!;
+        // RFC §3.4: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
         // The new container would not know about a child run whose start is not recorded yet.
         await this.#childRunTracker.waitForStartsInFlight();
         try {
