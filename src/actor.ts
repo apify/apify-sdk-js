@@ -134,8 +134,8 @@ export interface InitOptions {
     /**
      * Maximum number of child runs that can be active (`READY`, `RUNNING`, `ABORTING` or `TIMING-OUT`) at once. A call
      * of `Actor.start()`, `Actor.call()`, `Actor.startTask()` or `Actor.callTask()` that would start one more waits
-     * until another one finishes, and throws instead once this run is being aborted. A finished child run that is
-     * resurrected, e.g. with `resurrect()` on its client from `Actor.childRuns()`, is not counted.
+     * until another one finishes, and throws instead once this run is being aborted or is exiting. A finished child
+     * run that is resurrected, e.g. with `resurrect()` on its client from `Actor.childRuns()`, is not counted.
      */
     maxConcurrentChildRuns?: number;
 }
@@ -203,9 +203,10 @@ export interface ChildRunOptions {
      * `Actor.fail()` or `Actor.main()`, whatever the exit code. A hard abort, timeout or crash of this run leaves the
      * child run running, and so does ending this run without `Actor.exit()`.
      *
-     * Once this run is being aborted, a call with this option throws instead of starting a run. A finished child run
-     * that is resurrected, e.g. with `resurrect()` on its client from `Actor.childRuns()`, keeps its finished status
-     * in the record and is not aborted. It cannot be combined with `token`, since the token is not stored.
+     * Once this run is being aborted or is exiting, a call with this option throws instead of starting a run. A
+     * finished child run that is resurrected, e.g. with `resurrect()` on its client from `Actor.childRuns()`, keeps its
+     * finished status in the record and is not aborted. It cannot be combined with `token`, since the token is not
+     * stored.
      * @default false
      */
     abortWithParent?: boolean;
@@ -760,6 +761,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         // Reset the flag so the instance can be reused (e.g., in tests or when exit is false).
         // When process.exit() actually terminates the process, this line is never reached - which is fine.
         this.#isExiting = false;
+        this.#childRunTracker.resetAbort();
 
         if (!options.exit) {
             return;
@@ -990,9 +992,9 @@ export class Actor<Data extends Dictionary = Dictionary> {
      * await Promise.all(childRuns.filter((c) => c.abortWithParent).map((c) => c.waitForFinish()));
      * ```
      *
-     * The child runs are recorded in the default key-value store under the `SDK_CHILD_RUNS` key. A run started with a
-     * custom `token` uses that token, except for a run started before a migration, reboot or resurrection of this run,
-     * which uses the default client.
+     * The child runs are recorded in the default key-value store under the `APIFY_ACTOR_CHILD_RUNS` key. A run
+     * started with a custom `token` uses that token, except for a run started before a migration, reboot or
+     * resurrection of this run, which uses the default client.
      */
     async childRuns(): Promise<ChildRunClient[]> {
         this.ensureActorInit('childRuns');
@@ -2129,9 +2131,9 @@ export class Actor<Data extends Dictionary = Dictionary> {
      * await Promise.all(childRuns.filter((c) => c.abortWithParent).map((c) => c.waitForFinish()));
      * ```
      *
-     * The child runs are recorded in the default key-value store under the `SDK_CHILD_RUNS` key. A run started with a
-     * custom `token` uses that token, except for a run started before a migration, reboot or resurrection of this run,
-     * which uses the default client.
+     * The child runs are recorded in the default key-value store under the `APIFY_ACTOR_CHILD_RUNS` key. A run
+     * started with a custom `token` uses that token, except for a run started before a migration, reboot or
+     * resurrection of this run, which uses the default client.
      */
     static async childRuns(): Promise<ChildRunClient[]> {
         return Actor.getDefaultInstance().childRuns();

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { KeyValueStore, withDirectStorageAccess } from '@crawlee/core';
 import type { Run as ActorRun } from 'apify-client';
-import { NotFoundError } from 'apify-client';
+import { ApifyApiError, NotFoundError } from 'apify-client';
 import { z } from 'zod';
 
 import { ACTOR_JOB_STATUSES } from '@apify/consts';
@@ -13,7 +13,7 @@ import { ReentrantAsyncLock } from './utils.js';
 import type { ChildRunClient, InitOptions } from './actor.js';
 import type { ApifyClient } from './index.js';
 
-const CHILD_RUNS_KVS_KEY = 'SDK_CHILD_RUNS';
+const CHILD_RUNS_KVS_KEY = 'APIFY_ACTOR_CHILD_RUNS';
 const RUN_KEY_PREFIX = 'run:';
 
 // Members this SDK does not know, e.g. written by a newer SDK before a metamorph, are kept.
@@ -92,20 +92,20 @@ export class ChildRunTracker {
         disableExcessiveChildRunWarning = false,
         maxConcurrentChildRuns,
     }: Pick<InitOptions, 'trackChildRuns' | 'disableExcessiveChildRunWarning' | 'maxConcurrentChildRuns'>) {
-        if (
-            maxConcurrentChildRuns != null &&
-            (!Number.isInteger(maxConcurrentChildRuns) || maxConcurrentChildRuns < 1)
-        ) {
-            throw new Error('`maxConcurrentChildRuns` must be a positive integer.');
+        if (maxConcurrentChildRuns != null) {
+            if (!Number.isInteger(maxConcurrentChildRuns) || maxConcurrentChildRuns < 1) {
+                throw new Error('`maxConcurrentChildRuns` must be a positive integer.');
+            }
+            if (!trackChildRuns) {
+                throw new Error(
+                    '`maxConcurrentChildRuns` requires child run tracking, which is turned off with `trackChildRuns: false`.',
+                );
+            }
         }
 
         this.enabled = trackChildRuns;
         this.warnOnExcessiveRuns = !disableExcessiveChildRunWarning;
-
-        if (maxConcurrentChildRuns != null) {
-            this.assertEnabled('`maxConcurrentChildRuns`');
-            this.maxConcurrentRuns = maxConcurrentChildRuns;
-        }
+        this.maxConcurrentRuns = maxConcurrentChildRuns ?? undefined;
     }
 
     /**
@@ -127,7 +127,7 @@ export class ChildRunTracker {
             await this.waitForSlot();
             if (abortWithParent && this.aborting) {
                 throw new Error(
-                    'A child run with `abortWithParent` was not started, because this run is being aborted.',
+                    'A child run with `abortWithParent` was not started, because this run is being aborted or is exiting.',
                 );
             }
 
@@ -197,6 +197,14 @@ export class ChildRunTracker {
 
         this.aborting ??= this.abortMarkedRuns();
         await this.aborting;
+    }
+
+    /**
+     * Lets runs with `abortWithParent` start again, and makes the next exit abort them, after `Actor.exit()` that did
+     * not end the process.
+     */
+    resetAbort() {
+        this.aborting = undefined;
     }
 
     /**
@@ -276,7 +284,7 @@ export class ChildRunTracker {
 
     /**
      * Waits while the active runs and the pending start requests are at the concurrency limit. Throws instead of
-     * waiting once this run is being aborted.
+     * waiting once this run is being aborted or is exiting.
      */
     private async waitForSlot() {
         const maxRuns = this.maxConcurrentRuns;
@@ -289,7 +297,7 @@ export class ChildRunTracker {
         // The recorded active statuses are refreshed only when they would block, since a refresh can only lower them.
         while (isAtLimit(recordedActiveRuns()) && isAtLimit(await this.countActiveRuns())) {
             if (this.aborting) {
-                throw new Error('The child run was not started, because this run is being aborted.');
+                throw new Error('The child run was not started, because this run is being aborted or is exiting.');
             }
             // Unlike `sleep()` from `@crawlee/utils`, which uses `node:timers/promises`, a global timer can be faked.
             await new Promise((resolve) => {
@@ -308,7 +316,20 @@ export class ChildRunTracker {
                 if (!ACTIVE_STATUSES.includes(recorded.status)) return false;
                 if (Date.now() - (this.observedAt.get(key) ?? -Infinity) <= STATUS_MAX_AGE_MILLIS) return true;
 
-                const run = await this.clientFor(key).run(recorded.runId).get();
+                let run: ActorRun | undefined;
+                try {
+                    run = await this.clientFor(key).run(recorded.runId).get();
+                } catch (error) {
+                    // E.g. a run started with another token in an earlier process, which would block the limit forever.
+                    if (error instanceof ApifyApiError && [401, 403].includes(error.statusCode)) return false;
+
+                    log.warning('Failed to refresh the status of a child run, counting it as active', {
+                        runId: recorded.runId,
+                        error: (error as Error).message,
+                    });
+                    this.observedAt.set(key, Date.now());
+                    return true;
+                }
                 if (!run) return false;
 
                 await this.record(key, { ...recorded, status: run.status });
@@ -335,19 +356,19 @@ export class ChildRunTracker {
     }
 
     /**
-     * Writes the registry once the write in progress finishes. The changes made until then are written together.
+     * Writes the registry once the write in progress finishes. The changes made until then are written together. A
+     * failed write is logged, not thrown, since the run is already started, and the next write saves the change too.
      */
     private async persist() {
         if (!this.queuedWrite) {
-            const write = this.lastWrite.then(async () => {
+            this.queuedWrite = this.lastWrite.then(async () => {
                 this.queuedWrite = undefined;
                 await withDirectStorageAccess(async () => {
                     const store = await KeyValueStore.open();
                     await store.setValue(CHILD_RUNS_KVS_KEY, this.registry);
-                });
+                }).catch((error) => log.exception(error as Error, 'Failed to write the child run registry'));
             });
-            this.queuedWrite = write;
-            this.lastWrite = write.catch(() => {});
+            this.lastWrite = this.queuedWrite;
         }
         await this.queuedWrite;
     }

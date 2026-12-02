@@ -3,7 +3,7 @@ import { setTimeout } from 'node:timers/promises';
 import { KeyValueStore, MemoryStorageBackend } from '@crawlee/core';
 import type { Actor, InitOptions, PlatformEventManager, StartOptions } from 'apify';
 import type { Run as ActorRun } from 'apify-client';
-import { ActorClient, NotFoundError, RunClient, TaskClient } from 'apify-client';
+import { ActorClient, ApifyApiError, NotFoundError, RunClient, TaskClient } from 'apify-client';
 import type { MockInstance } from 'vitest';
 import { onTestFinished } from 'vitest';
 
@@ -40,9 +40,9 @@ describe('child run tracking', () => {
         return { actor, events };
     };
     const getRegistry = async (actor: Actor) =>
-        (await actor.openKeyValueStore()).getValue<{ runs: Record<string, any> }>('SDK_CHILD_RUNS');
+        (await actor.openKeyValueStore()).getValue<{ runs: Record<string, any> }>('APIFY_ACTOR_CHILD_RUNS');
     const storeRegistry = async (registry: unknown) =>
-        (await newActor().openKeyValueStore()).setValue('SDK_CHILD_RUNS', registry);
+        (await newActor().openKeyValueStore()).setValue('APIFY_ACTOR_CHILD_RUNS', registry);
     /** Starts a child run in an earlier process of the parent, e.g. before a migration. */
     const startInEarlierProcess = async (options: StartOptions = {}) =>
         (await newInitializedActor()).actor.start(actId, input, options);
@@ -110,6 +110,19 @@ describe('child run tracking', () => {
             expect(await getRegistry(actor)).toBeNull();
         });
 
+        test('a failed write of the registry is logged, and the next write saves the run too', async () => {
+            const exceptionSpy = vitest.spyOn(log, 'exception');
+            const { actor } = await newInitializedActor();
+            startRuns('first', 'second');
+            vitest.spyOn(KeyValueStore.prototype, 'setValue').mockRejectedValueOnce(new Error('boom'));
+
+            expect((await actor.start(actId, input)).id).toBe('first');
+            expect(exceptionSpy).toBeCalledWith(expect.any(Error), 'Failed to write the child run registry');
+
+            await actor.start(actId, input);
+            expect(Object.keys((await getRegistry(actor))!.runs)).toEqual(['run:first', 'run:second']);
+        });
+
         test('call() streams the log of the run and forwards the signal and request timeout like `ActorClient.call`', async () => {
             const { signal } = new AbortController();
             const streamedLog = { start: vitest.fn(), stop: vitest.fn().mockResolvedValue(undefined) };
@@ -146,7 +159,7 @@ describe('child run tracking', () => {
         test('init() throws when the recorded child runs are malformed', async () => {
             await storeRegistry({ runs: { [key]: { runId: 42 } } });
 
-            await expect(newActor().init()).rejects.toThrow(/SDK_CHILD_RUNS.*malformed/);
+            await expect(newActor().init()).rejects.toThrow(/APIFY_ACTOR_CHILD_RUNS.*malformed/);
         });
 
         test('the records and members this SDK does not know are kept', async () => {
@@ -375,6 +388,18 @@ describe('child run tracking', () => {
             await exit(actor);
 
             expect(abortedRunIds()).toEqual([startedRun.id]);
+        });
+
+        test('after exit() that does not end the process, a child run with `abortWithParent` can start again and is aborted by the next exit', async () => {
+            const { actor } = await newInitializedActor();
+            startRuns('first', 'second');
+            await actor.start(actId, input, { abortWithParent: true });
+            await actor.exit({ exit: false });
+
+            await actor.start(actId, input, { abortWithParent: true });
+            await actor.exit({ exit: false });
+
+            expect(abortedRunIds()).toContain('second');
         });
 
         test('a child run is aborted only once, when the parent is aborted and fails', async () => {
@@ -677,6 +702,32 @@ describe('child run tracking', () => {
 
             expect((await actor.start(actId, input)).id).toBe('b');
             expect((await getRegistry(actor))!.runs['run:a'].status).toBe('SUCCEEDED');
+        });
+
+        test('a run whose status fails to refresh counts as active', async () => {
+            await storeRegistry({ runs: { 'run:a': { runId: 'a', status: 'RUNNING', abortWithParent: false } } });
+            const warningSpy = vitest.spyOn(log, 'warning');
+            const { actor } = await newLimitedActor(1);
+            getSpy.mockRejectedValue(new Error('boom'));
+
+            const second = actor.start(actId, input);
+            await vitest.advanceTimersByTimeAsync(1_000);
+
+            expect(startSpy).not.toBeCalled();
+            expect(warningSpy).toBeCalledWith(expect.stringContaining('counting it as active'), expect.anything());
+            finish('a');
+            await vitest.advanceTimersByTimeAsync(11_000);
+            await second;
+        });
+
+        test('a run that the client is not allowed to read does not count', async () => {
+            await storeRegistry({ runs: { 'run:a': { runId: 'a', status: 'RUNNING', abortWithParent: false } } });
+            const { actor } = await newLimitedActor(1);
+            getSpy.mockRejectedValue(new ApifyApiError({ status: 401, data: {} } as any, 1));
+
+            await actor.start(actId, input);
+
+            expect(startSpy).toBeCalledTimes(1);
         });
 
         test('a waiting start throws once the parent is being aborted', async () => {
