@@ -1,4 +1,4 @@
-import type { Dictionary } from '@crawlee/types';
+import type { Dictionary, ProxyInfo } from '@crawlee/types';
 import { Actor, ArgumentValidationError, Configuration, ProxyConfiguration } from 'apify';
 import { UserClient } from 'apify-client';
 import { sleep } from 'crawlee';
@@ -132,6 +132,19 @@ describe('ProxyConfiguration', () => {
         const proxyInfo = { url: 'http://proxy.com:1111', hostname: 'proxy.com', port: '1111', password: '' };
 
         expect(await new ProxyConfiguration(basicOpts).newProxyInfo(proxyInfo)).toBe(proxyInfo);
+    });
+
+    test('newProxyInfo() restores the password of a persisted custom proxy info from proxyUrls', async () => {
+        const proxyConfiguration = new ProxyConfiguration({ proxyUrls: ['http://user:pass@proxy.com:1111'] });
+        // Shaped like `SessionState.proxyInfo`, which has no `password`.
+        const persisted = {
+            url: 'http://user@proxy.com:1111/',
+            username: 'user',
+            hostname: 'proxy.com',
+            port: '1111',
+        } as ProxyInfo;
+
+        expect((await proxyConfiguration.newProxyInfo(persisted))?.url).toBe('http://user:pass@proxy.com:1111');
     });
 
     test('newProxyInfo() returns a passed proxy info with groups but no proxy session unchanged', async () => {
