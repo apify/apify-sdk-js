@@ -167,16 +167,40 @@ describe('ApifyStorageBackend', () => {
 
     test('reuses the storage recorded for an alias when the run migrates', async () => {
         const client = createMockApifyClient();
-        const configuration = new Configuration({ isAtHome: true, defaultKeyValueStoreId: 'default-kvs' });
         const alias = { alias: 'scratch' };
 
-        // A migrated run is a new process, hence a new backend with an empty in-memory mapping —
-        // but the same run, hence the same default key-value store.
-        await new ApifyStorageBackend(asApifyClient(client), { configuration }).createRequestQueueBackend(alias);
-        await new ApifyStorageBackend(asApifyClient(client), { configuration }).createRequestQueueBackend(alias);
+        // A migrated run is a new process with a new run token, hence a new backend with an empty
+        // in-memory mapping — but the same run, hence the same default key-value store.
+        for (const token of ['run-token', 'migrated-run-token']) {
+            const configuration = new Configuration({
+                isAtHome: true,
+                defaultKeyValueStoreId: 'default-kvs',
+                token,
+                userId: 'user-id',
+            });
+            const backend = new ApifyStorageBackend(asApifyClient({ ...client, token }), { configuration });
+            await backend.createRequestQueueBackend(alias);
+        }
 
         expect(client.getOrCreate).toHaveBeenCalledTimes(1);
         expect(client.requestQueue).toHaveBeenLastCalledWith('unnamed-1', expect.anything());
+    });
+
+    test('keeps an alias opened with a token other than the run one apart from the run storage', async () => {
+        const client = createMockApifyClient();
+        const configuration = new Configuration({
+            isAtHome: true,
+            defaultKeyValueStoreId: 'default-kvs',
+            token: 'run-token',
+            userId: 'user-id',
+        });
+
+        for (const token of ['run-token', 'another-users-token']) {
+            const backend = new ApifyStorageBackend(asApifyClient({ ...client, token }), { configuration });
+            await backend.createDatasetBackend({ alias: 'scratch' });
+        }
+
+        expect(client.getOrCreate).toHaveBeenCalledTimes(2);
     });
 
     test('replaces a recorded storage that has since been deleted', async () => {

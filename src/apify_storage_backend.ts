@@ -131,10 +131,10 @@ export class ApifyStorageBackend implements StorageBackend {
         return this.#client.stats;
     }
 
-    /** Short digest of the API base URL and token — identifies the credentials a storage was opened with. */
-    private credentialsHash(): string {
+    /** Short digest of the API base URL and `identity`, the token unless given — identifies the credentials. */
+    private credentialsHash(identity?: string): string {
         return createHash('sha256')
-            .update(`${this.#client.publicBaseUrl}${this.#client.token ?? ''}`)
+            .update(`${this.#client.publicBaseUrl}${identity || this.#client.token || ''}`)
             .digest('hex')
             .slice(0, 8);
     }
@@ -211,8 +211,10 @@ export class ApifyStorageBackend implements StorageBackend {
      */
     private async resolveAliasId(alias: string, type: StorageType): Promise<string> {
         // The credentials are part of the key, so the same alias opened through two
-        // differently-authenticated backends maps to two storages.
-        const key = [type, alias, this.credentialsHash()].join(',');
+        // differently-authenticated backends maps to two storages. The platform issues a new run token
+        // on migration, reboot and resurrection, so the run's own token is identified by its user.
+        const runUserId = this.#client.token === this.#config?.token ? this.#config?.userId : undefined;
+        const key = [type, alias, this.credentialsHash(runUserId)].join(',');
 
         return this.#aliasLock.runExclusive(async () => {
             const store = this.aliasMappingStore();
