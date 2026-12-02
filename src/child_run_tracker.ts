@@ -16,7 +16,6 @@ import type { ApifyClient } from './index.js';
 const CHILD_RUNS_KVS_KEY = 'SDK_CHILD_RUNS';
 const RUN_KEY_PREFIX = 'run:';
 
-// RFC §3.2: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#422f39950a2281df8a03f2775b96d9e8
 // Members this SDK does not know, e.g. written by a newer SDK before a metamorph, are kept.
 const registrySchema = z.looseObject({
     runs: z.record(
@@ -37,23 +36,18 @@ const { READY, RUNNING, ABORTING, ABORTED, TIMING_OUT } = ACTOR_JOB_STATUSES;
 const ACTIVE_STATUSES: string[] = [READY, RUNNING, ABORTING, TIMING_OUT];
 const ABORTED_STATUSES: string[] = [ABORTING, ABORTED];
 
-// RFC §4.3: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
 /**
  * How long `abortRunsWithParent()` waits for the child runs to be aborted. The platform force-stops a gracefully aborted
  * run 30 seconds after the `aborting` event, which has to leave `Actor.exit()` time for the rest of its work.
  */
 export const ABORT_WITH_PARENT_TIMEOUT_MILLIS = 10_000;
 
-// RFC §3.4: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
 /** How long `waitForStartsInFlight()` waits for the started runs to be recorded. */
 export const STARTS_IN_FLIGHT_TIMEOUT_MILLIS = 10_000;
 
-// RFC §3.5: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#425f39950a2281058691f8627e786e06
-// RFC §6: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#422f39950a2281eb997dd2efbf47f308
 /** Number of recorded runs above which a warning about the size of the registry is logged, once per process. */
 export const EXCESSIVE_CHILD_RUNS_THRESHOLD = 50;
 
-// RFC §5.2: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
 /** How old a recorded active status can be before the concurrency limit fetches the run again. */
 const STATUS_MAX_AGE_MILLIS = 10_000;
 
@@ -90,8 +84,6 @@ export class ChildRunTracker {
 
     constructor(private readonly defaultClient: ApifyClient) {}
 
-    // RFC §3.5: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#425f39950a2281058691f8627e786e06
-    // RFC §5.1: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
     /**
      * Applies the options of `Actor.init()`, before the registry is loaded.
      */
@@ -112,16 +104,12 @@ export class ChildRunTracker {
         }
     }
 
-    // RFC §3.1: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
-    // RFC §4.3: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
-    // RFC §5.2: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
     /**
      * Starts a child run using `start`, and records it before returning it. Waits for a slot first, if the concurrency
      * limit is set.
      */
     async startChildRun(client: ApifyClient, abortWithParent: boolean, start: () => Promise<ActorRun>) {
         if (abortWithParent) this.assertEnabled('`abortWithParent`');
-        // RFC §6: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#422f39950a2281eb997dd2efbf47f308
         // A later process would abort the run with the default client.
         if (abortWithParent && client !== this.defaultClient) {
             throw new Error('`abortWithParent` cannot be combined with `token`, since the token is not stored.');
@@ -175,7 +163,6 @@ export class ChildRunTracker {
         if (recorded) await this.record(key, { ...recorded, status: run.status });
     }
 
-    // RFC §3.3: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#422f39950a228146a72acdc4b62bb221
     /**
      * Returns a client for every recorded run, in recording order. The client is the one the run was started with in
      * this process, or the default one (e.g. for a run recorded before a migration).
@@ -195,7 +182,6 @@ export class ChildRunTracker {
         );
     }
 
-    // RFC §4.3: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
     /**
      * Gracefully aborts each recorded run with `abortWithParent` and an active recorded status, once, and makes any
      * later start with `abortWithParent` throw. The starts in flight are waited for, so the runs they start are
@@ -209,7 +195,6 @@ export class ChildRunTracker {
         await this.aborting;
     }
 
-    // RFC §3.4: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
     /**
      * Waits for the starts in flight to be recorded, for {@link STARTS_IN_FLIGHT_TIMEOUT_MILLIS} at most.
      */
@@ -223,7 +208,6 @@ export class ChildRunTracker {
         ).catch((error) => log.warning(error.message));
     }
 
-    // RFC §3.2: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#422f39950a2281df8a03f2775b96d9e8
     /**
      * Loads the registry from the default key-value store, once.
      */
@@ -283,7 +267,6 @@ export class ChildRunTracker {
         ).catch((error) => log.warning(error.message));
     }
 
-    // RFC §5.2: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
     /**
      * Waits while the active runs and the pending start requests are at the concurrency limit. Throws instead of
      * waiting once this run is being aborted.
@@ -308,7 +291,6 @@ export class ChildRunTracker {
         }
     }
 
-    // RFC §5.2: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023
     /**
      * Counts the recorded runs with an active status. A status older than {@link STATUS_MAX_AGE_MILLIS}, or recorded
      * by an earlier process, is fetched from the API first.
@@ -363,7 +345,6 @@ export class ChildRunTracker {
         await this.queuedWrite;
     }
 
-    // RFC §3.5: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#425f39950a2281058691f8627e786e06
     private warnIfExcessive() {
         if (!this.warnOnExcessiveRuns || this.warnedExcessiveRuns) return;
 
@@ -378,7 +359,6 @@ export class ChildRunTracker {
         );
     }
 
-    // RFC §3.5: https://app.notion.com/p/422f39950a228146a204f04b8ca2f023#425f39950a2281058691f8627e786e06
     private assertEnabled(feature: string) {
         if (this.enabled === undefined) {
             throw new Error(`${feature} requires child run tracking, which starts in \`Actor.init()\`.`);
