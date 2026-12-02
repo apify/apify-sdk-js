@@ -868,27 +868,40 @@ export class Actor<Data extends Dictionary = Dictionary> {
         let streamedLog: StreamedLog | undefined;
         let stopTrackingLog: (() => Promise<void>) | undefined;
         try {
-            try {
-                const since = await this.#childRunTracker.getLogRedirectStart(runName, run.id);
-                streamedLog = await runClient.getStreamedLog({ toLog, since, signal });
-            } catch (error) {
-                // The run is already started, so a redirect that cannot be set up must not hide it from the caller.
-                // An aborted call rejects with the reason of its signal, which the wait below takes care of.
-                if (!signal?.aborted) {
-                    log.warning(
-                        `Waiting for run ${run.id} without log redirection, which could not be set up: ${(error as Error).message}`,
-                    );
-                }
-            }
-            if (streamedLog) {
-                stopTrackingLog = this.#childRunTracker.trackLogRedirect(runName, run.id, streamedLog);
-                streamedLog.start();
-            }
+            streamedLog = await this.#startChildRunLogRedirect(runClient, runName, run.id, { toLog, signal });
+            stopTrackingLog = streamedLog && this.#childRunTracker.trackLogRedirect(runName, run.id, streamedLog);
             return await waitForFinish();
         } finally {
             await streamedLog?.stop();
             await stopTrackingLog?.();
             this.#runsWithRedirectedLog.delete(run.id);
+        }
+    }
+
+    /**
+     * Starts redirecting the log of the child run tracked under `runName`, from where its last redirect stopped.
+     * Resolves to `undefined` when the redirect is turned off, or cannot be set up: the run is already started, so
+     * that only logs a warning and must not hide the run from the caller.
+     */
+    async #startChildRunLogRedirect(
+        runClient: RunClient,
+        runName: string,
+        runId: string,
+        { toLog, signal }: { toLog: ActorCallOptions['log']; signal?: AbortSignal },
+    ): Promise<StreamedLog | undefined> {
+        const since = await this.#childRunTracker.getLogRedirectStart(runName, runId);
+        try {
+            const streamedLog = await runClient.getStreamedLog({ toLog, since, signal });
+            streamedLog?.start();
+            return streamedLog;
+        } catch (error) {
+            // An aborted call rejects with the reason of its signal, once it waits for the run.
+            if (!signal?.aborted) {
+                log.warning(
+                    `Waiting for run ${runId} without log redirection, which could not be set up: ${(error as Error).message}`,
+                );
+            }
+            return undefined;
         }
     }
 
