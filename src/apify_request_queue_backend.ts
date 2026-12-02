@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type {
+    AbortableOptions,
     BatchAddRequestsResult,
     QueueOperationInfo,
     RequestQueueBackend,
@@ -68,9 +69,12 @@ export abstract class ApifyRequestQueueBackend implements RequestQueueBackend {
 
     abstract getRequest(uniqueKey: string): Promise<UpdateRequestSchema | undefined>;
 
-    abstract fetchNextRequest(): Promise<UpdateRequestSchema | undefined>;
+    abstract fetchNextRequest(options?: AbortableOptions): Promise<UpdateRequestSchema | undefined>;
 
-    abstract markRequestAsHandled(request: UpdateRequestSchema): Promise<QueueOperationInfo | undefined>;
+    abstract markRequestAsHandled(
+        request: UpdateRequestSchema,
+        options?: AbortableOptions,
+    ): Promise<QueueOperationInfo | undefined>;
 
     abstract reclaimRequest(
         request: UpdateRequestSchema,
@@ -119,8 +123,8 @@ export abstract class ApifyRequestQueueBackend implements RequestQueueBackend {
      * The apify-client return type understates the payload (the API returns the complete request
      * record including `userData`, `payload`, `handledAt`, ...), hence the cast.
      */
-    protected async getRequestById(id: string): Promise<UpdateRequestSchema | undefined> {
-        const request = await this.client.getRequest(id);
+    protected async getRequestById(id: string, signal?: AbortSignal): Promise<UpdateRequestSchema | undefined> {
+        const request = await this.client.getRequest(id, { signal });
         return (request as unknown as UpdateRequestSchema | undefined) ?? undefined;
     }
 
@@ -129,14 +133,18 @@ export abstract class ApifyRequestQueueBackend implements RequestQueueBackend {
      * stripped to pass its strict input validation. `apify-client` internally chunks the batch and
      * retries transient failures.
      */
-    protected async sendBatch(requests: RequestSchema[], forefront?: boolean): Promise<BatchAddRequestsResult> {
+    protected async sendBatch(
+        requests: RequestSchema[],
+        forefront?: boolean,
+        signal?: AbortSignal,
+    ): Promise<BatchAddRequestsResult> {
         const apiRequests = requests.map((request) => {
             const { id: _id, ...rest } = request;
             return rest;
         });
         const result = await this.client.batchAddRequests(
             apiRequests as Parameters<ApifyRequestQueueApiClient['batchAddRequests']>[0],
-            { forefront },
+            { forefront, signal },
         );
         return result as unknown as BatchAddRequestsResult;
     }
@@ -145,10 +153,11 @@ export abstract class ApifyRequestQueueBackend implements RequestQueueBackend {
     protected async updateRequestOnPlatform(
         request: UpdateRequestSchema,
         forefront?: boolean,
+        signal?: AbortSignal,
     ): Promise<QueueOperationInfo> {
         const result = await this.client.updateRequest(
             request as Parameters<ApifyRequestQueueApiClient['updateRequest']>[0],
-            { forefront },
+            { forefront, signal },
         );
         return {
             requestId: result.requestId,
@@ -157,12 +166,28 @@ export abstract class ApifyRequestQueueBackend implements RequestQueueBackend {
         };
     }
 
-    /** Counts freshly added requests from an add-batch result into the local metadata estimates. */
-    protected recordAddedRequests(result: BatchAddRequestsResult): void {
+    /**
+     * Counts freshly added requests from an add-batch result into the local metadata estimates, then
+     * throws if the platform did not take them all.
+     *
+     * What `apify-client` reports as unprocessed is never safe to skip: requests still rate-limited
+     * after its retries, or a batch whose API call failed (it logs that error instead of throwing).
+     * Called last, so the requests that were added are on record and a retry only re-sends the rest.
+     */
+    protected finishBatchAdd(result: BatchAddRequestsResult): void {
         const newRequestCount = result.processedRequests.filter(
             (request) => !request.wasAlreadyPresent && !request.wasAlreadyHandled,
         ).length;
         this.estimatedTotalRequestCount += newRequestCount;
+
+        const { unprocessedRequests } = result;
+        if (unprocessedRequests.length > 0) {
+            const sample = unprocessedRequests.slice(0, 3).map((request) => request.url);
+            throw new Error(
+                `Failed to add ${unprocessedRequests.length} request(s) to the request queue, e.g. ${sample.join(', ')}. ` +
+                    'See the preceding ApifyClient log for the cause.',
+            );
+        }
     }
 }
 

@@ -78,6 +78,9 @@ export interface ApifyStorageBackendOptions {
  * `StorageBackend` interface (async factory methods accepting an `id`,
  * a `name`, or an `alias`).
  *
+ * Retries of storage calls are the client's — configure them on the `ApifyClient`. Request queue
+ * calls also end early when the caller's `signal` aborts.
+ *
  * `Actor` wires this up automatically; construct it directly only to use Apify
  * platform storage with crawlee's storage classes outside of `Actor` — e.g. to
  * read another run's output with an explicit token:
@@ -121,6 +124,11 @@ export class ApifyStorageBackend implements StorageBackend {
      */
     getStorageBackendCacheKey(): string {
         return `ApifyStorageBackend:${this.credentialsHash()}`;
+    }
+
+    /** Lets crawlee's storage load signal see the API's rate-limit errors. */
+    get stats(): StorageBackend['stats'] {
+        return this.#client.stats;
     }
 
     /** Short digest of the API base URL and token — identifies the credentials a storage was opened with. */
