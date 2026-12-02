@@ -84,7 +84,7 @@
         "@crawlee/fs-storage": "4.0.0-beta.340",
         "@crawlee/types": "4.0.0-beta.340",
         "@crawlee/utils": "4.0.0-beta.340",
-        "apify-client": "^3.0.0-rc.2",
+        "apify-client": "3.0.0-beta.127",
         "minimatch": "^11.0.9",
         "tslib": "^2.9.1",
         "ws": "^8.23.0",

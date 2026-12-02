@@ -1020,6 +1020,7 @@ describe('Actor', () => {
         const { finishedRun } = runConfigs;
 
         beforeEach(() => {
+            vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
             vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(finishedRun);
         });
 
