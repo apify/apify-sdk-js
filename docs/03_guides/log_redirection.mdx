@@ -43,6 +43,8 @@ await Actor.call(actorId, input, {
 await Actor.exit();
 ```
 
+The [`Actor.callTask()`](/reference/class/Actor#callTask) method has the same `log` option, with the same default.
+
 Each default redirect log entry has a specific format. First part is a cyan-colored text with the redirect information (the other Actor's name and the run ID), the rest of the log message is printed in the same manner as the parent Actor's log is configured.
 
 The log redirection can be deep, meaning that if the other Actor also starts another actor and is redirecting logs from it, then in the top-level Actor, you can see it as well.
@@ -51,7 +53,7 @@ The log redirection can be deep, meaning that if the other Actor also starts ano
 
 In some cases, you might want to connect to an already running Actor run and redirect its logs to your current Actor run. This can be done using the <ApiLink to="class/ApifyClient">`ApifyClient`</ApiLink> and getting the streamed log from a specific Actor run. You can then control the log redirection manually by explicitly calling `start` and `stop` methods.
 
-You can further decide whether you want to redirect just new logs of the ongoing Actor run, or if you also want to redirect historical logs from that Actor's run, so all logs it has produced since it was started. This can be controlled by the `fromStart` option of the `getStreamedLog()` method. If you set it to `true`, all historical logs will be redirected first, and then new logs will be redirected as they are produced. If you set it to `false`, only new logs will be redirected.
+You can further decide whether you want to redirect just new logs of the ongoing Actor run, or if you also want to redirect historical logs from that Actor's run, so all logs it has produced since it was started. This can be controlled by the `since` option of the `getStreamedLog()` method. Without it, all historical logs will be redirected first, and then new logs will be redirected as they are produced. If you set it to a `Date`, only the logs produced at that time or later will be redirected, so `since: new Date()` redirects only new logs.
 
 ```javascript
 import { Actor } from 'apify';
@@ -60,10 +62,10 @@ const actorRunId = 'someRunId'; // ID of the run you want to connect to
 
 await Actor.init();
 
-// Redirect only new logs from the other Actor run, due to `fromStart: false`
+// Redirect only new logs from the other Actor run, due to `since: new Date()`
 const streamedLog = await Actor.newClient()
     .run(actorRunId)
-    .getStreamedLog({ fromStart: false });
+    .getStreamedLog({ since: new Date() });
 
 streamedLog.start();
 // Do some stuff while also redirecting logs from another Actor

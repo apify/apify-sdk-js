@@ -29,6 +29,7 @@ import type {
     RunAbortOptions,
     RunClient,
     RunResurrectOptions,
+    StreamedLog,
     TaskCallOptions,
     TaskStartOptions,
     WebhookResource,
@@ -842,10 +843,34 @@ export class Actor<Data extends Dictionary = Dictionary> {
             client.actor(actorId).start(input, { ...startOptions, runTimeoutSecs, timeoutSecs, signal }),
         );
 
-        const streamedLog = await client.run(run.id).getStreamedLog({ toLog: log, signal });
+        return this.#waitForChildRun(client, run, { log, waitSecs, timeoutSecs, signal });
+    }
+
+    /**
+     * Waits for a child run to finish while its log is redirected, like `call()` of `apify-client`, and records the
+     * status it finished in.
+     */
+    async #waitForChildRun(
+        client: ApifyClient,
+        run: ClientActorRun,
+        { log: toLog, ...waitOptions }: Pick<ActorCallOptions, 'log' | 'waitSecs' | 'timeoutSecs' | 'signal'>,
+    ): Promise<ClientActorRun> {
+        const runClient = client.run(run.id);
+        let streamedLog: StreamedLog | undefined;
+        try {
+            streamedLog = await runClient.getStreamedLog({ toLog, signal: waitOptions.signal });
+        } catch (error) {
+            // An aborted call rejects with the reason of its signal, which the wait below takes care of.
+            if (!waitOptions.signal?.aborted) {
+                log.warning(
+                    `Waiting for run ${run.id} without log redirection, which could not be set up: ${(error as Error).message}`,
+                );
+            }
+        }
+
         streamedLog?.start();
         try {
-            const finishedRun = await client.run(run.id).waitForFinish({ waitSecs, timeoutSecs, signal });
+            const finishedRun = await runClient.waitForFinish(waitOptions);
             await this.#childRunTracker.update(finishedRun);
             return finishedRun;
         } finally {
@@ -972,14 +997,12 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         // Like `TaskClient.call()`, but the run is recorded before it is waited for.
-        const { waitSecs, timeoutSecs = 'noTimeout', signal, ...startOptions } = rest;
+        const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...startOptions } = rest;
         const run = await this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
             client.task(taskId).start(input, { ...startOptions, runTimeoutSecs, timeoutSecs, signal }),
         );
 
-        const finishedRun = await client.run(run.id).waitForFinish({ waitSecs, timeoutSecs, signal });
-        await this.#childRunTracker.update(finishedRun);
-        return finishedRun;
+        return this.#waitForChildRun(client, run, { log, waitSecs, timeoutSecs, signal });
     }
 
     /**
