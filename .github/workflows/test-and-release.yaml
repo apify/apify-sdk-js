@@ -37,13 +37,13 @@ jobs:
               uses: actions/checkout@v7.0.1
 
             - name: Use Node.js ${{ matrix.node-version }}
-              uses: actions/setup-node@v7.1.0
+              uses: actions/setup-node@v7.2.0
               with:
                   node-version: ${{ matrix.node-version }}
                   check-latest: true
 
             - name: Install pnpm and dependencies
-              uses: apify/actions/pnpm-install@v1.9.0
+              uses: apify/actions/pnpm-install@v1.10.0
 
             - name: Cache Playwright browsers
               uses: actions/cache@v6.1.0
@@ -72,13 +72,13 @@ jobs:
               uses: actions/checkout@v7.0.1
 
             - name: Use Node.js
-              uses: actions/setup-node@v7.1.0
+              uses: actions/setup-node@v7.2.0
               with:
                   node-version: 26
                   check-latest: true
 
             - name: Install pnpm and dependencies
-              uses: apify/actions/pnpm-install@v1.9.0
+              uses: apify/actions/pnpm-install@v1.10.0
 
             - name: Build docs
               if: github.ref != 'refs/heads/master'
@@ -146,13 +146,13 @@ jobs:
               uses: actions/checkout@v7.0.1
 
             - name: Use Node.js
-              uses: actions/setup-node@v7.1.0
+              uses: actions/setup-node@v7.2.0
               with:
                   node-version: 26
                   check-latest: true
 
             - name: Install pnpm and dependencies
-              uses: apify/actions/pnpm-install@v1.9.0
+              uses: apify/actions/pnpm-install@v1.10.0
 
             - name: Lint
               run: pnpm lint
@@ -176,16 +176,16 @@ jobs:
                   ref: ${{ github.ref_name }}
 
             - name: Use Node.js
-              uses: actions/setup-node@v7.1.0
+              uses: actions/setup-node@v7.2.0
               with:
                   node-version: 26
                   check-latest: true
 
             - name: Install pnpm and dependencies
-              uses: apify/actions/pnpm-install@v1.9.0
+              uses: apify/actions/pnpm-install@v1.10.0
 
             - name: Publish beta to npm
-              uses: apify/actions/execute-workflow@v1.9.0
+              uses: apify/actions/execute-workflow@v1.10.0
               with:
                   workflow: publish-to-npm.yaml
                   inputs: >
