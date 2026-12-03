@@ -11,9 +11,9 @@ on:
                 description: NPM dist-tag
                 required: true
                 type: choice
-                default: latest
+                default: latest-v3
                 options:
-                    - latest
+                    - latest-v3
                     - next-v3
 
 permissions:
@@ -62,7 +62,7 @@ jobs:
             # its GitHub API lookups are dead weight.
             - name: Resolve pre-release version
               id: prerelease
-              if: ${{ inputs.tag != 'latest' }}
+              if: ${{ inputs.tag != 'latest-v3' }}
               uses: apify/actions/git-cliff-release@v1.6.1
               with:
                   release_type: prerelease
@@ -73,7 +73,7 @@ jobs:
                   add-github-links: false
 
             - name: Set pre-release version
-              if: ${{ inputs.tag != 'latest' }}
+              if: ${{ inputs.tag != 'latest-v3' }}
               run: pnpm version --no-git-tag-version --no-git-checks --allow-same-version ${{ steps.prerelease.outputs.prerelease_version }}
 
             - name: Publish to NPM
