@@ -225,8 +225,8 @@ importers:
         specifier: 4.0.0-beta.348
         version: 4.0.0-beta.348(supports-color@8.1.1)
       apify-client:
-        specifier: 3.0.0-beta.127
-        version: 3.0.0-beta.127
+        specifier: ^3.0.0
+        version: 3.0.0
       minimatch:
         specifier: ^11.0.10
         version: 11.0.10
@@ -4526,8 +4526,8 @@ packages:
     resolution: {integrity: sha512-KMReFUr0B4t+D+OBkjR3KYqvocp2XaSzO55UcB6mgQMd3KbcE+mWTyvVV7D/zsdEbNnV6acZUutkiHQXvTr1Rw==}
     engines: {node: '>= 8'}
 
-  apify-client@3.0.0-beta.127:
-    resolution: {integrity: sha512-Ot1eK0URNHMYDHVizFMB+mvjcnLb0wWSmFwdxADEb6kIGAX5BxevjPq1j0UWRtaWTzGx1ATx3pXa0V2ijygFvg==}
+  apify-client@3.0.0:
+    resolution: {integrity: sha512-SCR52rCEV9xdfRBcG99pppIj2vyLz8e7rND2aoFkvMdYubFXb0CSgY+fZK93+53ToS5yk68R1ZWCkABA5h6Bgg==}
     engines: {node: '>=22.15.0'}
     peerDependencies:
       axios: ^1.21.1
@@ -14579,7 +14579,7 @@ snapshots:
       normalize-path: 3.0.0
       picomatch: 2.3.2
 
-  apify-client@3.0.0-beta.127:
+  apify-client@3.0.0:
     dependencies:
       '@apify/consts': 3.2.0
       '@apify/log': 3.1.1
