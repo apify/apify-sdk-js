@@ -191,5 +191,5 @@ jobs:
                   inputs: >
                       {
                           "ref": "${{ github.sha }}",
-                          "tag": "next-v4"
+                          "tag": "next"
                       }
