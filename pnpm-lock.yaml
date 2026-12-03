@@ -263,7 +263,7 @@ importers:
         version: 21.3.0(conventional-commits-parser@7.1.4)(typescript@7.0.2)
       crawlee:
         specifier: ^4.0.0
-        version: 4.0.0(@types/node@26.6.11)(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)
+        version: 4.0.0(@types/node@26.6.11)(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)
       husky:
         specifier: ^9.1.7
         version: 9.1.7
@@ -283,8 +283,8 @@ importers:
         specifier: ^1.65.1
         version: 1.65.2
       puppeteer:
-        specifier: ^25.19.0
-        version: 25.19.0
+        specifier: ^26.0.0
+        version: 26.0.0
       rimraf:
         specifier: ^6.1.4
         version: 6.1.4
@@ -3215,8 +3215,8 @@ packages:
   '@polka/url@1.0.0-next.29':
     resolution: {integrity: sha512-wwQAWhWSuHaag8c4q/KN/vCoeOJYshAIvMQwD4GpSb3OiZklFfvAgmj0VCBBImRpuF/aFgIRzllXlVX93Jevww==}
 
-  '@puppeteer/browsers@3.3.0':
-    resolution: {integrity: sha512-ZiOVHQ5KmsinwZJMwRc/a3xsGHbi9dRuAyf2gq4i9J5vRaI4r7SSIaJUniF1JVClG+qNoVdtBBWfL08N9Oib6g==}
+  '@puppeteer/browsers@3.3.1':
+    resolution: {integrity: sha512-uPUGYSnpCmCbCgY+eGXeneCDeLmNOjNxeyyXhxPyYRg/E6ZKQqsNDB+njfrtFqRuv3I/n/Gt1xNc+yeqatR3Xw==}
     engines: {node: '>=22.12.0'}
     hasBin: true
     peerDependencies:
@@ -7792,12 +7792,12 @@ packages:
     resolution: {integrity: sha512-LjgDO2zPtoXP2wJpDjZrGdojii1uqO0cnwKoIoUzkfS98HDmbeiGmYiXo3lXeFlq2xvne1QFQhwYXSUCLKtEuA==}
     engines: {node: '>=12.20'}
 
-  puppeteer-core@25.19.0:
-    resolution: {integrity: sha512-F4pw8kpSczJS3TCHBw7/qskDxv4cMj09oOv7BwhHGYOerxLF1Sk2t4tpWlLvy6Vx/mM6TuqkDj4j0j3PRN1FiA==}
+  puppeteer-core@26.0.0:
+    resolution: {integrity: sha512-GNnGKv4g7uXepoXMsQGt8ghgongs9MKF/lzN5RDlbpEY0IOY9G46NfHZmw1IcEUyB9ufeAZh+PZ6NdvJkHzvBQ==}
     engines: {node: '>=22.12.0'}
 
-  puppeteer@25.19.0:
-    resolution: {integrity: sha512-38yJg6bAi6TOfQr/UTKllIVfm5zMWxBzURETCF3mzSylKQr9yUMyLz7YMl2yJCgfkJfhRl+j0qeKtm++X4J68w==}
+  puppeteer@26.0.0:
+    resolution: {integrity: sha512-68uLqSYpk1DZ2sSjmlrmnPIACEbyRYSyuKOhl0pCFXcR49wZ5YzaAHBdBnUMwOGj4JBQZcuzWg0+Xz9MLy5F0w==}
     engines: {node: '>=22.12.0'}
     hasBin: true
 
@@ -10555,14 +10555,14 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@crawlee/browser-pool@4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)':
+  '@crawlee/browser-pool@4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)':
     dependencies:
       '@apify/timeout': 1.1.0
       '@crawlee/core': 4.0.0(supports-color@8.1.1)
       '@crawlee/types': 4.0.0
       '@crawlee/utils': 4.0.0(supports-color@8.1.1)
       fingerprint-generator: 3.0.0
-      fingerprint-injector: 3.0.0(playwright@1.65.2)(puppeteer@25.19.0)
+      fingerprint-injector: 3.0.0(playwright@1.65.2)(puppeteer@26.0.0)
       lodash.merge: 4.6.2
       nanoid: 5.1.16
       p-limit: 6.2.0
@@ -10573,22 +10573,22 @@ snapshots:
       zod: 4.6.7
     optionalDependencies:
       playwright: 1.65.2
-      puppeteer: 25.19.0
+      puppeteer: 26.0.0
     transitivePeerDependencies:
       - supports-color
 
-  '@crawlee/browser@4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)':
+  '@crawlee/browser@4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)':
     dependencies:
       '@apify/timeout': 1.1.0
       '@crawlee/basic': 4.0.0(supports-color@8.1.1)
-      '@crawlee/browser-pool': 4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)
+      '@crawlee/browser-pool': 4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)
       '@crawlee/types': 4.0.0
       '@crawlee/utils': 4.0.0(supports-color@8.1.1)
       tslib: 2.9.1
       zod: 4.6.7
     optionalDependencies:
       playwright: 1.65.2
-      puppeteer: 25.19.0
+      puppeteer: 26.0.0
     transitivePeerDependencies:
       - supports-color
 
@@ -10718,13 +10718,13 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@crawlee/playwright@4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)':
+  '@crawlee/playwright@4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)':
     dependencies:
       '@apify/datastructures': 3.0.1
       '@apify/timeout': 1.1.0
       '@crawlee/basic': 4.0.0(supports-color@8.1.1)
-      '@crawlee/browser': 4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)
-      '@crawlee/browser-pool': 4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)
+      '@crawlee/browser': 4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)
+      '@crawlee/browser-pool': 4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)
       '@crawlee/cheerio': 4.0.0(supports-color@8.1.1)
       '@crawlee/core': 4.0.0(supports-color@8.1.1)
       '@crawlee/http-client': 4.0.0
@@ -10744,11 +10744,11 @@ snapshots:
       - puppeteer
       - supports-color
 
-  '@crawlee/puppeteer@4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)':
+  '@crawlee/puppeteer@4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)':
     dependencies:
       '@apify/datastructures': 3.0.1
-      '@crawlee/browser': 4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)
-      '@crawlee/browser-pool': 4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)
+      '@crawlee/browser': 4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)
+      '@crawlee/browser-pool': 4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)
       '@crawlee/core': 4.0.0(supports-color@8.1.1)
       '@crawlee/types': 4.0.0
       '@crawlee/utils': 4.0.0(supports-color@8.1.1)
@@ -10759,7 +10759,7 @@ snapshots:
       tslib: 2.9.1
       zod: 4.6.7
     optionalDependencies:
-      puppeteer: 25.19.0
+      puppeteer: 26.0.0
     transitivePeerDependencies:
       - playwright
       - supports-color
@@ -13391,7 +13391,7 @@ snapshots:
 
   '@polka/url@1.0.0-next.29': {}
 
-  '@puppeteer/browsers@3.3.0':
+  '@puppeteer/browsers@3.3.1':
     dependencies:
       modern-tar: 0.8.7
       yargs: 18.2.0
@@ -15091,24 +15091,24 @@ snapshots:
     optionalDependencies:
       typescript: 7.0.2
 
-  crawlee@4.0.0(@types/node@26.6.11)(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1):
+  crawlee@4.0.0(@types/node@26.6.11)(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1):
     dependencies:
       '@crawlee/basic': 4.0.0(supports-color@8.1.1)
-      '@crawlee/browser': 4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)
+      '@crawlee/browser': 4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)
       '@crawlee/cheerio': 4.0.0(supports-color@8.1.1)
       '@crawlee/cli': 4.0.0(@types/node@26.6.11)
       '@crawlee/core': 4.0.0(supports-color@8.1.1)
       '@crawlee/fs-storage': 4.0.0(supports-color@8.1.1)
       '@crawlee/http': 4.0.0(supports-color@8.1.1)
       '@crawlee/impit-client': 4.0.0(supports-color@8.1.1)
-      '@crawlee/playwright': 4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)
-      '@crawlee/puppeteer': 4.0.0(playwright@1.65.2)(puppeteer@25.19.0)(supports-color@8.1.1)
+      '@crawlee/playwright': 4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)
+      '@crawlee/puppeteer': 4.0.0(playwright@1.65.2)(puppeteer@26.0.0)(supports-color@8.1.1)
       '@crawlee/utils': 4.0.0(supports-color@8.1.1)
       import-local: 3.2.0
       tslib: 2.9.1
     optionalDependencies:
       playwright: 1.65.2
-      puppeteer: 25.19.0
+      puppeteer: 26.0.0
     transitivePeerDependencies:
       - '@types/node'
       - supports-color
@@ -15782,13 +15782,13 @@ snapshots:
       header-generator: 3.0.0
       tslib: 2.9.1
 
-  fingerprint-injector@3.0.0(playwright@1.65.2)(puppeteer@25.19.0):
+  fingerprint-injector@3.0.0(playwright@1.65.2)(puppeteer@26.0.0):
     dependencies:
       fingerprint-generator: 3.0.0
       tslib: 2.9.1
     optionalDependencies:
       playwright: 1.65.2
-      puppeteer: 25.19.0
+      puppeteer: 26.0.0
 
   flat@5.0.2: {}
 
@@ -18378,9 +18378,9 @@ snapshots:
     dependencies:
       escape-goat: 4.0.0
 
-  puppeteer-core@25.19.0:
+  puppeteer-core@26.0.0:
     dependencies:
-      '@puppeteer/browsers': 3.3.0
+      '@puppeteer/browsers': 3.3.1
       chromium-bidi: 157.0.8090-0(devtools-protocol@0.0.1724436)
       devtools-protocol: 0.0.1724436
       typed-query-selector: 2.12.4
@@ -18392,13 +18392,13 @@ snapshots:
       - utf-8-validate
       - yauzl
 
-  puppeteer@25.19.0:
+  puppeteer@26.0.0:
     dependencies:
-      '@puppeteer/browsers': 3.3.0
+      '@puppeteer/browsers': 3.3.1
       chromium-bidi: 157.0.8090-0(devtools-protocol@0.0.1724436)
       devtools-protocol: 0.0.1724436
       lilconfig: 3.1.5
-      puppeteer-core: 25.19.0
+      puppeteer-core: 26.0.0
       typed-query-selector: 2.12.4
     transitivePeerDependencies:
       - bufferutil
