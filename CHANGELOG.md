@@ -2,6 +2,77 @@
 
 All notable changes to this project will be documented in this file.
 
+<!-- git-cliff-unreleased-start -->
+
+<!-- git-cliff-unreleased-end -->
+
+## [4.0.0](https://github.com/apify/apify-sdk-js/releases/tag/v4.0.0) (2026-12-03)
+
+### 🚀 Features
+
+- Export ApifyStorageClient (+ fix v4 e2e storage reads) (#633) ([be86ac9](https://github.com/apify/apify-sdk-js/commit/be86ac9c71926aee50815815fe550e8d0a7adb25)) by [@B4nan](https://github.com/B4nan)
+- Resolve storage aliases natively in the Apify storage backend ([3f32509](https://github.com/apify/apify-sdk-js/commit/3f32509aa311f3cc4ee442c3a959f41c5e714361)) by [@B4nan](https://github.com/B4nan)
+- Single and shared request queue access modes ([b2b4df6](https://github.com/apify/apify-sdk-js/commit/b2b4df61ee3619dd4957843e156fad6f1f5cfff5)) by [@B4nan](https://github.com/B4nan)
+- Helper turning `globs`/`pseudoUrls` inputs into a `transformRequestFunction` (#689) ([fcb7c31](https://github.com/apify/apify-sdk-js/commit/fcb7c31f6e605d4cb8db3769c5e9ddb35add2258)) by [@barjin](https://github.com/barjin)
+- Add default storage id configuration options (#731) ([2037b8b](https://github.com/apify/apify-sdk-js/commit/2037b8bf41035d61cae50af3216fbe90594befa5)) by [@janbuchar](https://github.com/janbuchar)
+- [**breaking**] Make `Actor.getInput()` throw `ActorInputError` when there is no input (#746) ([cd433fd](https://github.com/apify/apify-sdk-js/commit/cd433fd5b2c96067f908cc04dd00f1d200a0ac6b)) by [@vladfrangu](https://github.com/vladfrangu)
+- [**breaking**] Do not attempt to maintain single-node forefront-ordering in shared RQ mode ([#766](https://github.com/apify/apify-sdk-js/pull/766)) ([cd371b0](https://github.com/apify/apify-sdk-js/commit/cd371b06ae1e4bb47ce11eee8189eea4bdc7756e)) by [@janbuchar](https://github.com/janbuchar), closes [#747](https://github.com/apify/apify-sdk-js/issues/747)
+- Add `Actor.startTask` to start task without waiting for it to finish ([#775](https://github.com/apify/apify-sdk-js/pull/775)) ([8ad518a](https://github.com/apify/apify-sdk-js/commit/8ad518a6c02aaa97563f6d6716057f687674e378)) by [@vdusek](https://github.com/vdusek), closes [#764](https://github.com/apify/apify-sdk-js/issues/764)
+- Add `Actor.resurrect()` ([#769](https://github.com/apify/apify-sdk-js/pull/769)) ([2746985](https://github.com/apify/apify-sdk-js/commit/274698563c8c843296e8d74a355507c6a7c071cd)) by [@barjin](https://github.com/barjin), closes [#765](https://github.com/apify/apify-sdk-js/issues/765)
+- Support named child runs that survive migration and resurrection ([#759](https://github.com/apify/apify-sdk-js/pull/759)) ([9235254](https://github.com/apify/apify-sdk-js/commit/923525446abb5ddf936cd926bf5663dd63442047)) by [@barjin](https://github.com/barjin), closes [#738](https://github.com/apify/apify-sdk-js/issues/738), [#740](https://github.com/apify/apify-sdk-js/issues/740)
+- **charging:** Track deduplicated charges under an idempotency key ([#777](https://github.com/apify/apify-sdk-js/pull/777)) ([11a8e5c](https://github.com/apify/apify-sdk-js/commit/11a8e5c597a3fe663c76b48f628f6d8eece51ada)) by [@vladfrangu](https://github.com/vladfrangu), closes [#733](https://github.com/apify/apify-sdk-js/issues/733), [#786](https://github.com/apify/apify-sdk-js/issues/786)
+- Accept a default value in Actor.getValue() ([#809](https://github.com/apify/apify-sdk-js/pull/809)) ([2304796](https://github.com/apify/apify-sdk-js/commit/2304796a5bbed968ae6375aec80883cbd2994e96)) by [@vladfrangu](https://github.com/vladfrangu), closes [#799](https://github.com/apify/apify-sdk-js/issues/799)
+- Re-export apify-client error classes ([#808](https://github.com/apify/apify-sdk-js/pull/808)) ([c24387c](https://github.com/apify/apify-sdk-js/commit/c24387cd9390fec59b62e9578e2c471afcc91f82)) by [@vladfrangu](https://github.com/vladfrangu), closes [#798](https://github.com/apify/apify-sdk-js/issues/798)
+- Abort named child runs when the parent is gracefully aborted ([#813](https://github.com/apify/apify-sdk-js/pull/813)) ([e114fe0](https://github.com/apify/apify-sdk-js/commit/e114fe08d42393b895de2bbc5059deaa8348a89f)) by [@barjin](https://github.com/barjin), closes [#739](https://github.com/apify/apify-sdk-js/issues/739)
+- Fix Google Sheets sharing links in `requestsFromUrl` input ([#859](https://github.com/apify/apify-sdk-js/pull/859)) ([e58b713](https://github.com/apify/apify-sdk-js/commit/e58b7136fc014f1b5403fcddb4aa09d1a4397caa)) by [@barjin](https://github.com/barjin)
+- Thread the requestId parameter through Actor.charge ([#831](https://github.com/apify/apify-sdk-js/pull/831)) ([2babbb3](https://github.com/apify/apify-sdk-js/commit/2babbb32252b3ad628c4cb8930f1a208d6d4d489)) by [@janbuchar](https://github.com/janbuchar), closes [#776](https://github.com/apify/apify-sdk-js/issues/776)
+- [**breaking**] Always write the local charging log to `charging-log` ([#890](https://github.com/apify/apify-sdk-js/pull/890)) ([d971068](https://github.com/apify/apify-sdk-js/commit/d97106870010ff9f92cf94e74d99e17d5de809f5)) by [@vdusek](https://github.com/vdusek), closes [#792](https://github.com/apify/apify-sdk-js/issues/792), [#847](https://github.com/apify/apify-sdk-js/issues/847)
+- Track every child run and drop runName ([#907](https://github.com/apify/apify-sdk-js/pull/907)) ([837997d](https://github.com/apify/apify-sdk-js/commit/837997d10f008b019420f4fdf1e19b9541e16524)) by [@barjin](https://github.com/barjin)
+
+### 🐛 Bug Fixes
+
+- **storage:** Fix storage alias resolution (#708) ([402bd64](https://github.com/apify/apify-sdk-js/commit/402bd6439af60ece818daad7bdc222b2460633ec)) by [@janbuchar](https://github.com/janbuchar)
+- [**breaking**] Reconnect to platform events websocket after connection drop ([#778](https://github.com/apify/apify-sdk-js/pull/778)) ([5e3142b](https://github.com/apify/apify-sdk-js/commit/5e3142bbc20a9997b47aa99b5afd284ef337b22a)) by [@vladfrangu](https://github.com/vladfrangu), closes [#642](https://github.com/apify/apify-sdk-js/issues/642)
+- [**breaking**] Pass main() options to exit() when the user function throws ([#804](https://github.com/apify/apify-sdk-js/pull/804)) ([1ecac89](https://github.com/apify/apify-sdk-js/commit/1ecac89f4738a330eb8b843d6beb2e4594ffbe69)) by [@vladfrangu](https://github.com/vladfrangu), closes [#782](https://github.com/apify/apify-sdk-js/issues/782)
+- Honor exitCode in Actor.fail(\{ exitCode \}) ([#803](https://github.com/apify/apify-sdk-js/pull/803)) ([51c142b](https://github.com/apify/apify-sdk-js/commit/51c142b98c45f7ef7baa74c767aca59f721857e2)) by [@vladfrangu](https://github.com/vladfrangu), closes [#781](https://github.com/apify/apify-sdk-js/issues/781)
+- [**breaking**] Return undefined from setStatusMessage() when no run was updated ([#807](https://github.com/apify/apify-sdk-js/pull/807)) ([b6fe672](https://github.com/apify/apify-sdk-js/commit/b6fe672b2bc17fe705e9d30b7ace5b78149dabbe)) by [@vladfrangu](https://github.com/vladfrangu), closes [#795](https://github.com/apify/apify-sdk-js/issues/795)
+- Queue Actor.on() listeners registered before init() ([#805](https://github.com/apify/apify-sdk-js/pull/805)) ([7ce0b9d](https://github.com/apify/apify-sdk-js/commit/7ce0b9dd23f37dfa6c706d76963881c4cab2e7a0)) by [@vladfrangu](https://github.com/vladfrangu), closes [#790](https://github.com/apify/apify-sdk-js/issues/790)
+- [**breaking**] Set abort() statusMessage on the correct aborted run([#806](https://github.com/apify/apify-sdk-js/pull/806)) ([e08633c](https://github.com/apify/apify-sdk-js/commit/e08633cb86177530255a9ff06f5e4333690746a9)) by [@vladfrangu](https://github.com/vladfrangu), closes [#794](https://github.com/apify/apify-sdk-js/issues/794)
+- [**breaking**] Parse userIsPaying as a boolean ([#810](https://github.com/apify/apify-sdk-js/pull/810)) ([c4fddbf](https://github.com/apify/apify-sdk-js/commit/c4fddbf28094fc1790a2bd4bcd41237826b94e27)) by [@vladfrangu](https://github.com/vladfrangu), closes [#800](https://github.com/apify/apify-sdk-js/issues/800)
+- [**breaking**] Remove `maxItems` from the run options in favor of `maxTotalChargeUsd` ([#814](https://github.com/apify/apify-sdk-js/pull/814)) ([ee507d3](https://github.com/apify/apify-sdk-js/commit/ee507d3242e8c32a707306fb5fa050a7d71a734b)) by [@barjin](https://github.com/barjin), closes [#768](https://github.com/apify/apify-sdk-js/issues/768)
+- Use the Actor's configuration in useState() ([#823](https://github.com/apify/apify-sdk-js/pull/823)) ([32dac83](https://github.com/apify/apify-sdk-js/commit/32dac8388b2eae8c4c0aed2841135f7c988b4c97)) by [@vladfrangu](https://github.com/vladfrangu), closes [#793](https://github.com/apify/apify-sdk-js/issues/793)
+- Fix re-opening a dropped storage via alias ([#840](https://github.com/apify/apify-sdk-js/pull/840)) ([d32ff09](https://github.com/apify/apify-sdk-js/commit/d32ff097df4d9f137b5eed7b3241ad406cfffea8)) by [@janbuchar](https://github.com/janbuchar), closes [#784](https://github.com/apify/apify-sdk-js/issues/784)
+- Accept `checkAccess` in `ProxyConfiguration` constructor ([#850](https://github.com/apify/apify-sdk-js/pull/850)) ([f5767f2](https://github.com/apify/apify-sdk-js/commit/f5767f27052af58a5028c74b17059ba33a7c5ba1)) by [@barjin](https://github.com/barjin), closes [#789](https://github.com/apify/apify-sdk-js/issues/789)
+- Ignore non-positive Actor.charge count like the Python SDK ([#854](https://github.com/apify/apify-sdk-js/pull/854)) ([e67d586](https://github.com/apify/apify-sdk-js/commit/e67d586bce913b2e9fb9191dd00a85d5a1315ad8)) by [@dheerajitbhu](https://github.com/dheerajitbhu), closes [#787](https://github.com/apify/apify-sdk-js/issues/787)
+- Let Actor.reboot() be retried and time out on hanging listeners ([#827](https://github.com/apify/apify-sdk-js/pull/827)) ([98fe698](https://github.com/apify/apify-sdk-js/commit/98fe69832402fc0277ba15f83875fadeb8ae35d7)) by [@barjin](https://github.com/barjin), closes [#783](https://github.com/apify/apify-sdk-js/issues/783)
+- Run without proxy locally when the proxy password is missing ([#824](https://github.com/apify/apify-sdk-js/pull/824)) ([b3d24bf](https://github.com/apify/apify-sdk-js/commit/b3d24bfab41605b62a50ae398403c6f93492e6c7)) by [@vladfrangu](https://github.com/vladfrangu), closes [#785](https://github.com/apify/apify-sdk-js/issues/785)
+- Persist the charged event counts across container restarts ([#843](https://github.com/apify/apify-sdk-js/pull/843)) ([32d494a](https://github.com/apify/apify-sdk-js/commit/32d494a1ad22f34d2ee8b5b95ac75b8d6a6b9973)) by [@Pijukatel](https://github.com/Pijukatel), closes [#1209](https://github.com/apify/apify-sdk-js/issues/1209)
+- Use prices from ACTOR_PRICING_INFO when running locally ([#900](https://github.com/apify/apify-sdk-js/pull/900)) ([07a50e8](https://github.com/apify/apify-sdk-js/commit/07a50e8f69ece344c5675ac2bcc62ed50e281f24)) by [@janbuchar](https://github.com/janbuchar), closes [#788](https://github.com/apify/apify-sdk-js/issues/788)
+- Fix opening aliased storages ([#930](https://github.com/apify/apify-sdk-js/pull/930)) ([b9c35b9](https://github.com/apify/apify-sdk-js/commit/b9c35b990193e2e58c389b41a147a8a5a8632bf8)) by [@janbuchar](https://github.com/janbuchar), closes [#865](https://github.com/apify/apify-sdk-js/issues/865)
+
+### 🚜 Refactor
+
+- [**breaking**] Drop got-scraping, fs-extra, and ow dependencies (#636) ([fc9a473](https://github.com/apify/apify-sdk-js/commit/fc9a4733fbf34fd84446d7cd9ff96eb5695dbb39)) by [@B4nan](https://github.com/B4nan)
+- [**breaking**] Rename config accessors to configuration ([f9926ec](https://github.com/apify/apify-sdk-js/commit/f9926ec68cde57eb47ecbcecb6a5af032a13482c)) by [@B4nan](https://github.com/B4nan)
+- [**breaking**] Use native private class fields and remove underscore prefixes (#699) ([2f06205](https://github.com/apify/apify-sdk-js/commit/2f06205d0c325354e560d9d15121bb46cd425e4c)) by [@B4nan](https://github.com/B4nan)
+- [**breaking**] Adapt to apify-client v3 (#704) ([dfeec23](https://github.com/apify/apify-sdk-js/commit/dfeec232a6c1846492f04676a8cc16907c352e03)) by [@vdusek](https://github.com/vdusek)
+- [**breaking**] Remove the outdated SDK warning ([#822](https://github.com/apify/apify-sdk-js/pull/822)) ([36f7850](https://github.com/apify/apify-sdk-js/commit/36f78505db5203c68f386096f6e99489cbbf6963)) by [@vladfrangu](https://github.com/vladfrangu), closes [#819](https://github.com/apify/apify-sdk-js/issues/819)
+- [**breaking**] Drop `APIFY_LOCAL_STORAGE_DIR` ([#864](https://github.com/apify/apify-sdk-js/pull/864)) ([7a2016f](https://github.com/apify/apify-sdk-js/commit/7a2016fde3c4a89065fce2097dce416d1436bcd6)) by [@barjin](https://github.com/barjin), closes [#801](https://github.com/apify/apify-sdk-js/issues/801)
+- [**breaking**] Remove Actor.getEnv() ([#836](https://github.com/apify/apify-sdk-js/pull/836)) ([5d0f55a](https://github.com/apify/apify-sdk-js/commit/5d0f55add72b395bd7cc4e92dd1f1943b74ef2ec)) by [@vladfrangu](https://github.com/vladfrangu), closes [#818](https://github.com/apify/apify-sdk-js/issues/818)
+- [**breaking**] Drop deprecated `cpuInfo` and unknown platform events ([#891](https://github.com/apify/apify-sdk-js/pull/891)) ([f4a0f7a](https://github.com/apify/apify-sdk-js/commit/f4a0f7af21c8f23c7290e017ae5e9afae9d455b8)) by [@vdusek](https://github.com/vdusek), closes [#848](https://github.com/apify/apify-sdk-js/issues/848)
+
+### Build
+
+- [**breaking**] Set up the v4 release line (Node >= 22, v4 CI, premajor betas) ([c876111](https://github.com/apify/apify-sdk-js/commit/c876111a760cb2c767561199cc8bd0e38dac4d98)) by [@B4nan](https://github.com/B4nan)
+
+### Refactor
+
+- [**breaking**] Convert to native ESM ([35b7506](https://github.com/apify/apify-sdk-js/commit/35b7506fa8c6731b3ec6ded810081cc2282a38fd)) by [@B4nan](https://github.com/B4nan)
+- [**breaking**] Adapt SDK Configuration for crawlee v4 Configuration redesign ([8aa6577](https://github.com/apify/apify-sdk-js/commit/8aa6577116e4b3341c864d4c88b36fed719e165b)) by [@B4nan](https://github.com/B4nan)
+- [**breaking**] Adapt PlatformEventManager to crawlee v4 EventManager API ([5a0be23](https://github.com/apify/apify-sdk-js/commit/5a0be237e9b7aba27365f597b8ac34a9d94fc77a)) by [@B4nan](https://github.com/B4nan)
+- [**breaking**] Adapt storage layer and charging to crawlee v4 StorageClient ([987a5b0](https://github.com/apify/apify-sdk-js/commit/987a5b02cc1bfa64cfb80d4ed0f4a78888070152)) by [@B4nan](https://github.com/B4nan)
+- [**breaking**] Adapt ProxyConfiguration to crawlee v4 ([f6de1b2](https://github.com/apify/apify-sdk-js/commit/f6de1b2e2d1820e736040f204be18eb3682ffd17)) by [@B4nan](https://github.com/B4nan)
+
 ## [3.7.2](https://github.com/apify/apify-sdk-js/releases/tag/v3.7.2) (2026-05-11)
 
 ### 🐛 Bug Fixes
