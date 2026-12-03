@@ -13,6 +13,10 @@ The SDK now requires **Node.js 22.15 or newer**.
 
 Type-checking against the SDK's declarations needs **TypeScript 5.9 or newer**, the same as Crawlee v4 and apify-client 3. Plain JavaScript projects are unaffected.
 
+## Do not install with `--omit=optional`
+
+Crawlee v4 stores data locally through `@crawlee/fs-storage-native`, a native module whose prebuilt binaries npm installs as per-platform optional dependencies. `npm install --omit=optional` skips them, and the first local run then fails with `Cannot find native binding`. The Dockerfiles of older Actor templates install with `npm install --omit=dev --omit=optional`, and `apify create` installed the Cheerio templates the same way, so remove `--omit=optional` from your Dockerfile and reinstall with a plain `npm install`. Runs on the Apify platform store data in the cloud and are not affected, but running the image locally is. See the [Crawlee upgrading guide](https://crawlee.dev/js/docs/upgrading/upgrading-to-v4#installing-with---omitoptional-breaks-native-dependencies) for the other native dependencies.
+
 ## ESM
 
 The SDK is now published as native ESM (the package is `"type": "module"`) and no longer ships a separate CommonJS build. This does **not** change how you load it: the SDK has no top-level `await`, and the supported Node.js versions can `require()` ESM modules, so both `import` and `require('apify')` keep working.
