@@ -1,4 +1,4 @@
-import type { Dictionary } from '@crawlee/types';
+import type { Dictionary, ProxyInfo } from '@crawlee/types';
 import { Actor, ArgumentValidationError, Configuration, ProxyConfiguration } from 'apify';
 import { UserClient } from 'apify-client';
 import { sleep } from 'crawlee';
@@ -134,6 +134,19 @@ describe('ProxyConfiguration', () => {
         expect(await new ProxyConfiguration(basicOpts).newProxyInfo(proxyInfo)).toBe(proxyInfo);
     });
 
+    test('newProxyInfo() restores the password of a persisted custom proxy info from proxyUrls', async () => {
+        const proxyConfiguration = new ProxyConfiguration({ proxyUrls: ['http://user:pass@proxy.com:1111'] });
+        // Shaped like `SessionState.proxyInfo`, which has no `password`.
+        const persisted = {
+            url: 'http://user@proxy.com:1111/',
+            username: 'user',
+            hostname: 'proxy.com',
+            port: '1111',
+        } as ProxyInfo;
+
+        expect((await proxyConfiguration.newProxyInfo(persisted))?.url).toBe('http://user:pass@proxy.com:1111');
+    });
+
     test('newProxyInfo() returns a passed proxy info with groups but no proxy session unchanged', async () => {
         const proxyInfo = {
             url: 'http://user:pass@proxy.com:1111',
@@ -161,6 +174,13 @@ describe('ProxyConfiguration', () => {
         const info = (await proxyConfiguration.newProxyInfo())!;
         expect(info.groups).toStrictEqual(apifyProxyGroups);
         expect(info.countryCode).toStrictEqual(apifyProxyCountry);
+    });
+
+    test('accepts `checkAccess` and skips the proxy status check in initialize()', async () => {
+        const proxyConfiguration = new ProxyConfiguration({ ...basicOpts, checkAccess: false });
+
+        expect(await proxyConfiguration.initialize()).toBe(true);
+        expect(requestStatusSpy).not.toHaveBeenCalled();
     });
 
     describe('subdivisionCode', () => {
@@ -529,20 +549,39 @@ describe('Actor.createProxyConfiguration()', () => {
         getUserSpy.mockRestore();
     });
 
-    // TODO: test that on platform we throw but locally we only print warning
-    test('should throw missing password', async () => {
+    test('should throw missing password on the platform', async () => {
         delete process.env[APIFY_ENV_VARS.PROXY_PASSWORD];
         delete process.env[APIFY_ENV_VARS.TOKEN];
         process.env[APIFY_ENV_VARS.IS_AT_HOME] = '1';
 
-        const status = { connected: true };
-
-        requestStatusSpy.mockResolvedValueOnce(status);
+        requestStatusSpy.mockResolvedValue({ connected: true });
 
         await expect(Actor.createProxyConfiguration()).rejects.toThrow('Apify Proxy password must be provided');
+        await expect(Actor.createProxyConfiguration({ checkAccess: false })).rejects.toThrow(
+            'Apify Proxy password must be provided',
+        );
+    });
 
-        delete process.env[APIFY_ENV_VARS.IS_AT_HOME];
-        await expect(Actor.createProxyConfiguration()).resolves.toBeInstanceOf(ProxyConfiguration);
+    test('should run without proxy locally when the password is missing', async () => {
+        delete process.env[APIFY_ENV_VARS.PROXY_PASSWORD];
+        delete process.env[APIFY_ENV_VARS.TOKEN];
+        const newUrlSpy = vitest.spyOn(ProxyConfiguration.prototype, 'newUrl');
+
+        // The default status mock times out, which on its own would only log a warning.
+        await expect(Actor.createProxyConfiguration()).resolves.toBeUndefined();
+        await expect(Actor.createProxyConfiguration({ checkAccess: false })).resolves.toBeUndefined();
+
+        // No proxy URL (with an `undefined` password) is ever composed.
+        expect(newUrlSpy).not.toHaveBeenCalled();
+        expect(requestStatusSpy).not.toHaveBeenCalled();
+    });
+
+    test('should run without proxy locally when the password fetch fails', async () => {
+        delete process.env[APIFY_ENV_VARS.PROXY_PASSWORD];
+        process.env[APIFY_ENV_VARS.TOKEN] = '123456789';
+        vitest.spyOn(UserClient.prototype, 'get').mockRejectedValue(new Error('Invalid token'));
+
+        await expect(Actor.createProxyConfiguration({ checkAccess: false })).resolves.toBeUndefined();
     });
 
     test('should throw when group is not available', async () => {
@@ -553,14 +592,15 @@ describe('Actor.createProxyConfiguration()', () => {
         const status = { connected: false, connectionError };
         const getUserSpy = vitest.spyOn(UserClient.prototype, 'get');
         getUserSpy.mockResolvedValue(userData as any);
-        requestStatusSpy.mockResolvedValueOnce(status);
+        requestStatusSpy.mockResolvedValue(status);
 
         await expect(Actor.createProxyConfiguration({ groups })).rejects.toThrow(connectionError);
 
-        getUserSpy.mockRestore();
-
+        // Locally, the rejected status check only warns and the run goes without proxy.
         delete process.env[APIFY_ENV_VARS.IS_AT_HOME];
-        await expect(Actor.createProxyConfiguration({ groups })).resolves.toBeInstanceOf(ProxyConfiguration);
+        await expect(Actor.createProxyConfiguration({ groups })).resolves.toBeUndefined();
+
+        getUserSpy.mockRestore();
     });
 
     test('should not throw when access check is unresponsive', async () => {

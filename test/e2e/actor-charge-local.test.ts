@@ -12,7 +12,6 @@ export const main = async () => {
     const { maxTotalChargeUsd } = JSON.parse(await readFile(inputFile, 'utf8')) as { maxTotalChargeUsd?: number };
 
     const actor = new Actor({
-        useChargingLogDataset: true,
         testPayPerEvent: true,
         // The SDK treats `0`/unset as "no limit" — don't pass `Infinity`, which
         // isn't a valid config input (zod rejects non-finite numbers).
@@ -29,7 +28,7 @@ export const main = async () => {
 
     log.info(`Charged: ${JSON.stringify(chargeResult)}`);
 
-    const chargingLogDataset = await actor.openDataset('charging_log');
+    const chargingLogDataset = await actor.openDataset('charging-log');
     const data = await chargingLogDataset.getData();
 
     // Not the default dataset: a push there is charged for too, so it's dropped once the limit is reached.

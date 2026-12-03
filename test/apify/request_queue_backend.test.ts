@@ -29,6 +29,8 @@ function createMockApiClient() {
             totalRequestCount: 0,
             handledRequestCount: 0,
             pendingRequestCount: 0,
+            hadMultipleClients: true,
+            stats: { readCount: 1, writeCount: 2, deleteCount: 3 },
         })),
         delete: vi.fn(async () => {}),
         listHead: vi.fn(async () => ({
@@ -101,6 +103,25 @@ describe('ApifyRequestQueueSingleBackend', () => {
         ]);
     });
 
+    test('throws when the platform leaves requests unprocessed, keeping the ones it took', async () => {
+        const api = createMockApiClient();
+        api.batchAddRequests.mockResolvedValueOnce({
+            processedRequests: [
+                { requestId: id('a'), uniqueKey: 'a', wasAlreadyPresent: false, wasAlreadyHandled: false },
+            ],
+            unprocessedRequests: [{ uniqueKey: 'b', url: 'https://example.com/b' }],
+        } as never);
+        const backend = new ApifyRequestQueueSingleBackend(asApiClient(api));
+
+        await expect(backend.addBatchOfRequests([request('a'), request('b')])).rejects.toThrow(
+            'Failed to add 1 request(s)',
+        );
+
+        await backend.addBatchOfRequests([request('a'), request('b')]);
+        expect(api.batchAddRequests.mock.calls[1][0]).toEqual([{ url: 'https://example.com/b', uniqueKey: 'b' }]);
+        expect((await backend.getMetadata()).totalRequestCount).toBe(2);
+    });
+
     test('prefetches existing queue contents once and dedups against them', async () => {
         const api = createMockApiClient();
         api.listRequests.mockResolvedValue({
@@ -151,7 +172,25 @@ describe('ApifyRequestQueueSingleBackend', () => {
         const fetched = await backend.fetchNextRequest();
 
         expect(fetched).toEqual(expect.objectContaining({ uniqueKey: 'foreign' }));
-        expect(api.getRequest).toHaveBeenCalledWith(id('foreign'));
+        expect(api.getRequest).toHaveBeenCalledWith(id('foreign'), expect.anything());
+    });
+
+    test('a fetch aborted while hydrating hands the request back', async () => {
+        const api = createMockApiClient();
+        api.listHead.mockResolvedValue({
+            items: [{ id: id('foreign'), uniqueKey: 'foreign', url: 'https://example.com/foreign' }],
+        } as never);
+        api.getRequest.mockImplementation((async (_id: string, options?: { signal?: AbortSignal }) => {
+            options?.signal?.throwIfAborted();
+            return { ...request('foreign'), id: id('foreign') };
+        }) as never);
+        const backend = new ApifyRequestQueueSingleBackend(asApiClient(api));
+
+        const signal = AbortSignal.abort(new Error('caller gave up'));
+        await expect(backend.fetchNextRequest({ signal })).rejects.toThrow('caller gave up');
+
+        expect(await backend.isFinished()).toBe(false);
+        expect(await backend.fetchNextRequest()).toEqual(expect.objectContaining({ uniqueKey: 'foreign' }));
     });
 
     test('tracks in-progress requests for isFinished', async () => {
@@ -235,12 +274,32 @@ describe('ApifyRequestQueueSharedBackend', () => {
         expect(fetched).toEqual(expect.objectContaining({ uniqueKey: 'a', userData: { foo: 'bar' } }));
     });
 
+    test('a fetch aborted while hydrating hands the locked request back', async () => {
+        const api = createMockApiClient();
+        // Locks are handed out once; a request lost locally would stay unreachable until its lock expired.
+        api.listAndLockHead.mockResolvedValueOnce({
+            items: [{ id: id('a'), uniqueKey: 'a', url: 'https://example.com/a' }],
+            queueHasLockedRequests: true,
+            clientKey: 'client-key',
+        } as never);
+        api.getRequest.mockImplementation((async (_id: string, options?: { signal?: AbortSignal }) => {
+            options?.signal?.throwIfAborted();
+            return { ...request('a'), id: id('a') };
+        }) as never);
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+
+        const signal = AbortSignal.abort(new Error('caller gave up'));
+        await expect(backend.fetchNextRequest({ signal })).rejects.toThrow('caller gave up');
+
+        expect(await backend.fetchNextRequest()).toEqual(expect.objectContaining({ uniqueKey: 'a' }));
+    });
+
     test('the lock duration follows the expected processing time and only ever rises', async () => {
         const api = createMockApiClient();
         const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
 
-        await backend.setExpectedRequestProcessingTimeSecs(600);
-        await backend.setExpectedRequestProcessingTimeSecs(60);
+        await backend.setExpectedRequestProcessingTime(600);
+        await backend.setExpectedRequestProcessingTime(60);
         await backend.fetchNextRequest();
 
         expect(api.listAndLockHead).toHaveBeenCalledWith({ limit: 25, lockSecs: 600 });
@@ -334,5 +393,7 @@ describe('ApifyRequestQueueSharedBackend', () => {
 
         expect(metadata.totalRequestCount).toBe(2);
         expect(metadata.handledRequestCount).toBe(0);
+        expect(metadata.hadMultipleClients).toBe(true);
+        expect(metadata.stats).toEqual({ readCount: 1, writeCount: 2, deleteCount: 3 });
     });
 });

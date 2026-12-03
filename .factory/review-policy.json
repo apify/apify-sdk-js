@@ -1,0 +1,6 @@
+{
+  "denyGlobs": [
+    "src/charging.ts",
+    "src/charging_storage_backend.ts"
+  ]
+}

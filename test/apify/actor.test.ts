@@ -6,7 +6,6 @@ import { join } from 'node:path';
 
 import { EventType, MemoryStorageBackend, serviceLocator } from '@crawlee/core';
 import { sleep } from '@crawlee/utils';
-import type { ApifyEnv } from 'apify';
 import { Actor, ActorInputError, Configuration, Dataset, KeyValueStore, ProxyConfiguration, RequestQueue } from 'apify';
 import type { Run, WebhookUpdateData } from 'apify-client';
 import { ActorClient, ApifyClient, RunClient, TaskClient } from 'apify-client';
@@ -21,49 +20,10 @@ import {
 } from '@apify/consts';
 import { encryptInputSecrets } from '@apify/input_secrets';
 import log from '@apify/log';
+import { addTimeoutToPromise, tryCancel } from '@apify/timeout';
 
 import { createIsolatedActor, initIsolatedDefaultActor } from '../createIsolatedActor.js';
 import { resetGlobalState } from '../resetGlobalState.js';
-
-const getEmptyEnv = () => {
-    return {
-        // internalPort: null,
-        actorId: null,
-        actorRunId: null,
-        userId: null,
-        userIsPaying: false,
-        token: null,
-        startedAt: null,
-        timeoutAt: null,
-        defaultKeyValueStoreId: null,
-        defaultDatasetId: null,
-        memoryMbytes: null,
-    } as ApifyEnv;
-};
-
-const setEnv = (env: ApifyEnv) => {
-    delete process.env.ACTOR_ID;
-    delete process.env.ACTOR_RUN_ID;
-    delete process.env.APIFY_USER_ID;
-    delete process.env.APIFY_USER_IS_PAYING;
-    delete process.env.APIFY_TOKEN;
-    delete process.env.ACTOR_STARTED_AT;
-    delete process.env.ACTOR_TIMEOUT_AT;
-    delete process.env.ACTOR_DEFAULT_KEY_VALUE_STORE_ID;
-    delete process.env.ACTOR_DEFAULT_DATASET_ID;
-    delete process.env.ACTOR_MEMORY_MBYTES;
-
-    if (env.actorId) process.env.ACTOR_ID = env.actorId;
-    if (env.actorRunId) process.env.ACTOR_RUN_ID = env.actorRunId;
-    if (env.userId) process.env.APIFY_USER_ID = env.userId;
-    if (env.userIsPaying) process.env.APIFY_USER_IS_PAYING = '1';
-    if (env.token) process.env.APIFY_TOKEN = env.token;
-    if (env.startedAt) process.env.ACTOR_STARTED_AT = env.startedAt.toISOString();
-    if (env.timeoutAt) process.env.ACTOR_TIMEOUT_AT = env.timeoutAt.toISOString();
-    if (env.defaultKeyValueStoreId) process.env.ACTOR_DEFAULT_KEY_VALUE_STORE_ID = env.defaultKeyValueStoreId;
-    if (env.defaultDatasetId) process.env.ACTOR_DEFAULT_DATASET_ID = env.defaultDatasetId;
-    if (env.memoryMbytes) process.env.ACTOR_MEMORY_MBYTES = env.memoryMbytes.toString();
-};
 
 const testingPublicKey = createPublicKey({
     key: Buffer.from(
@@ -85,60 +45,6 @@ describe('Actor', () => {
     });
 
     describe('new Actor({ ... })', () => {
-        describe('getEnv()', () => {
-            let prevEnv: ApifyEnv;
-
-            beforeAll(() => {
-                prevEnv = new Actor().getEnv();
-            });
-            afterAll(() => {
-                setEnv(prevEnv);
-            });
-
-            test('works with null values', () => {
-                const expectedEnv = getEmptyEnv();
-                setEnv(expectedEnv);
-
-                const env = new Actor().getEnv();
-                expect(env).toMatchObject(expectedEnv);
-            });
-
-            test('works with with non-null values', () => {
-                const expectedEnv = {
-                    ...getEmptyEnv(),
-                    // internalPort: 12345,
-                    actorId: 'test actId',
-                    actorRunId: 'test actId',
-                    userId: 'some user',
-                    userIsPaying: true,
-                    token: 'auth token',
-                    startedAt: new Date('2017-01-01'),
-                    timeoutAt: new Date(),
-                    defaultKeyValueStoreId: 'some store',
-                    defaultDatasetId: 'some dataset',
-                    memoryMbytes: 1234,
-                };
-                setEnv(expectedEnv);
-
-                const env = new Actor().getEnv();
-                expect(env).toMatchObject(expectedEnv);
-            });
-
-            test.each([
-                ['1', true],
-                ['true', true],
-                ['0', false],
-                ['false', false],
-                ['', false],
-                [undefined, false],
-            ])('parses APIFY_USER_IS_PAYING=%j as %s', (raw, expected) => {
-                if (raw === undefined) delete process.env.APIFY_USER_IS_PAYING;
-                else process.env.APIFY_USER_IS_PAYING = raw;
-
-                expect(new Actor().getEnv().userIsPaying).toBe(expected);
-            });
-        });
-
         describe('main()', () => {
             test('throws on invalid args', async () => {
                 // @ts-expect-error invalid options
@@ -966,49 +872,6 @@ describe('Actor', () => {
         },
     }.init();
 
-    describe('Actor.getEnv()', () => {
-        let prevEnv: ApifyEnv;
-
-        beforeAll(() => {
-            prevEnv = Actor.getEnv();
-        });
-
-        afterAll(() => {
-            setEnv(prevEnv);
-        });
-
-        test('works with null values', () => {
-            const expectedEnv = getEmptyEnv();
-            setEnv(expectedEnv);
-
-            const env = Actor.getEnv();
-            expect(env).toMatchObject(expectedEnv);
-        });
-
-        test('works with with non-null values', () => {
-            const expectedEnv = {
-                ...getEmptyEnv(),
-                ...{
-                    // internalPort: 12345,
-                    actorId: 'test actId',
-                    actorRunId: 'test actId',
-                    userId: 'some user',
-                    userIsPaying: true,
-                    token: 'auth token',
-                    startedAt: new Date('2017-01-01'),
-                    timeoutAt: new Date(),
-                    defaultKeyValueStoreId: 'some store',
-                    defaultDatasetId: 'some dataset',
-                    memoryMbytes: 1234,
-                },
-            };
-            setEnv(expectedEnv);
-
-            const env = Actor.getEnv();
-            expect(env).toMatchObject(expectedEnv);
-        });
-    });
-
     describe('inherit timeout option', () => {
         const { actId, input } = globalOptions;
         const actorTimeout = 10000;
@@ -1020,6 +883,8 @@ describe('Actor', () => {
             process.env[ACTOR_ENV_VARS.TIMEOUT_AT] = new Date(testStartTime.getTime() + actorTimeout).toISOString();
             process.env[APIFY_ENV_VARS.IS_AT_HOME] = '1';
             vi.setSystemTime(new Date(testStartTime.getTime() + usedTime));
+            vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
+            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(runConfigs.finishedRun);
         });
 
         afterEach(() => {
@@ -1029,31 +894,23 @@ describe('Actor', () => {
             vi.useRealTimers();
         });
 
-        test.each([{ methodName: 'call' as const }, { methodName: 'start' as const }])(
-            `Actor.$methodName({timeout: 'inherit'})`,
-            async ({ methodName }) => {
-                const options = { timeout: 'inherit' as const };
-
-                const callSpy = vitest.spyOn(ActorClient.prototype, methodName).mockReturnValue(undefined as any);
-                await Actor[methodName](actId, input, options);
-                expect(callSpy).toBeCalledWith(input, {
-                    // The client expects the timeout in seconds, while the remaining time is computed in milliseconds.
-                    runTimeoutSecs: (actorTimeout - usedTime) / 1000,
-                });
-            },
-        );
-
         test.each([
-            { methodName: 'callTask' as const, clientMethodName: 'call' as const },
-            { methodName: 'startTask' as const, clientMethodName: 'start' as const },
-        ])(`Actor.$methodName({timeout: 'inherit'})`, async ({ methodName, clientMethodName }) => {
+            { methodName: 'call' as const, Client: ActorClient },
+            { methodName: 'start' as const, Client: ActorClient },
+            { methodName: 'callTask' as const, Client: TaskClient },
+            { methodName: 'startTask' as const, Client: TaskClient },
+        ])(`Actor.$methodName({timeout: 'inherit'})`, async ({ methodName, Client }) => {
             const options = { timeout: 'inherit' as const };
 
-            const callSpy = vitest.spyOn(TaskClient.prototype, clientMethodName).mockReturnValue(undefined as any);
+            const startSpy = vitest.spyOn(Client.prototype, 'start').mockResolvedValue(runConfigs.run);
             await Actor[methodName](actId, input, options);
-            expect(callSpy).toBeCalledWith(input, {
-                runTimeoutSecs: (actorTimeout - usedTime) / 1000,
-            });
+            expect(startSpy).toBeCalledWith(
+                input,
+                expect.objectContaining({
+                    // The client expects the timeout in seconds, while the remaining time is computed in milliseconds.
+                    runTimeoutSecs: (actorTimeout - usedTime) / 1000,
+                }),
+            );
         });
 
         test(`Actor.resurrect({timeout: 'inherit'})`, async () => {
@@ -1067,39 +924,27 @@ describe('Actor', () => {
         test(`inherited timeout is rounded up to a whole second`, async () => {
             vi.setSystemTime(new Date(testStartTime.getTime() + usedTime + 500));
 
-            const callSpy = vitest.spyOn(ActorClient.prototype, 'call').mockReturnValue(undefined as any);
+            const startSpy = vitest.spyOn(ActorClient.prototype, 'start').mockResolvedValue(runConfigs.run);
             await Actor.call(actId, input, { timeout: 'inherit' });
-            expect(callSpy).toBeCalledWith(input, {
+            expect(startSpy).toBeCalledWith(input, {
                 runTimeoutSecs: (actorTimeout - usedTime) / 1000,
+                timeoutSecs: 'noTimeout',
             });
         });
 
-        test.each([{ methodName: 'call' as const }, { methodName: 'start' as const }])(
-            `Actor.$methodName({timeout: 'inherit'}) is clamped to 1 second when the run is already past its timeout`,
-            async ({ methodName }) => {
-                vi.setSystemTime(new Date(testStartTime.getTime() + actorTimeout + 5000));
-
-                const callSpy = vitest.spyOn(ActorClient.prototype, methodName).mockReturnValue(undefined as any);
-                await Actor[methodName](actId, input, { timeout: 'inherit' });
-                expect(callSpy).toBeCalledWith(input, {
-                    runTimeoutSecs: 1,
-                });
-            },
-        );
-
         test.each([
-            { methodName: 'callTask' as const, clientMethodName: 'call' as const },
-            { methodName: 'startTask' as const, clientMethodName: 'start' as const },
+            { methodName: 'call' as const, Client: ActorClient },
+            { methodName: 'start' as const, Client: ActorClient },
+            { methodName: 'callTask' as const, Client: TaskClient },
+            { methodName: 'startTask' as const, Client: TaskClient },
         ])(
             `Actor.$methodName({timeout: 'inherit'}) is clamped to 1 second when the run is already past its timeout`,
-            async ({ methodName, clientMethodName }) => {
+            async ({ methodName, Client }) => {
                 vi.setSystemTime(new Date(testStartTime.getTime() + actorTimeout + 5000));
 
-                const callSpy = vitest.spyOn(TaskClient.prototype, clientMethodName).mockReturnValue(undefined as any);
+                const startSpy = vitest.spyOn(Client.prototype, 'start').mockResolvedValue(runConfigs.run);
                 await Actor[methodName](actId, input, { timeout: 'inherit' });
-                expect(callSpy).toBeCalledWith(input, {
-                    runTimeoutSecs: 1,
-                });
+                expect(startSpy).toBeCalledWith(input, expect.objectContaining({ runTimeoutSecs: 1 }));
             },
         );
     });
@@ -1107,6 +952,11 @@ describe('Actor', () => {
     // TODO we should remove the duplication if possible
     describe('Actor.call()', () => {
         const { contentType, build, actId, input, token } = globalOptions;
+
+        beforeEach(() => {
+            vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
+            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(runConfigs.finishedRun);
+        });
 
         test('works as expected', async () => {
             const memory = 1024;
@@ -1116,11 +966,18 @@ describe('Actor', () => {
             const options = { contentType, build, memory, timeout, webhooks };
 
             const actorSpy = vitest.spyOn(ApifyClient.prototype, 'actor');
-            const callSpy = vitest.spyOn(ActorClient.prototype, 'call').mockReturnValue(runConfigs.finishedRun);
-            await Actor.call(actId, input, options);
+            const startSpy = vitest.spyOn(ActorClient.prototype, 'start').mockResolvedValue(runConfigs.run);
+            expect(await Actor.call(actId, input, options)).toEqual(runConfigs.finishedRun);
 
             expect(actorSpy).toBeCalledWith(actId);
-            expect(callSpy).toBeCalledWith(input, { contentType, build, memory, runTimeoutSecs: timeout, webhooks });
+            expect(startSpy).toBeCalledWith(input, {
+                contentType,
+                build,
+                memory,
+                runTimeoutSecs: timeout,
+                timeoutSecs: 'noTimeout',
+                webhooks,
+            });
         });
 
         test('works with token', async () => {
@@ -1130,7 +987,7 @@ describe('Actor', () => {
 
             const newClientSpy = vitest.spyOn(Actor.prototype, 'newClient');
             const actorSpy = vitest.spyOn(ApifyClient.prototype, 'actor');
-            const callSpy = vitest.spyOn(ActorClient.prototype, 'call').mockReturnValue(runConfigs.finishedRun);
+            const startSpy = vitest.spyOn(ActorClient.prototype, 'start').mockResolvedValue(runConfigs.run);
             await Actor.call(actId, input, {
                 contentType,
                 build,
@@ -1142,11 +999,12 @@ describe('Actor', () => {
 
             expect(newClientSpy).toBeCalledWith({ token });
             expect(actorSpy).toBeCalledWith(actId);
-            expect(callSpy).toBeCalledWith(input, {
+            expect(startSpy).toBeCalledWith(input, {
                 build,
                 contentType,
                 memory,
                 runTimeoutSecs: timeout,
+                timeoutSecs: 'noTimeout',
                 webhooks,
             });
         });
@@ -1161,9 +1019,14 @@ describe('Actor', () => {
         const { input, taskId, token, build } = globalOptions;
         const { finishedRun } = runConfigs;
 
+        beforeEach(() => {
+            vitest.spyOn(RunClient.prototype, 'getStreamedLog').mockResolvedValue(undefined);
+            vitest.spyOn(RunClient.prototype, 'waitForFinish').mockResolvedValue(finishedRun);
+        });
+
         test('works as expected', async () => {
             const taskSpy = vitest.spyOn(ApifyClient.prototype, 'task');
-            const callSpy = vitest.spyOn(TaskClient.prototype, 'call').mockReturnValue(finishedRun);
+            const startSpy = vitest.spyOn(TaskClient.prototype, 'start').mockResolvedValue(runConfigs.run);
 
             const options = { memory, timeout, build, webhooks };
             const callOutput = await Actor.callTask(taskId, input, options);
@@ -1173,8 +1036,14 @@ describe('Actor', () => {
             expect(taskSpy).toBeCalledTimes(1);
             expect(taskSpy).toBeCalledWith(taskId);
 
-            expect(callSpy).toBeCalledTimes(1);
-            expect(callSpy).toBeCalledWith(input, { memory, runTimeoutSecs: timeout, build, webhooks });
+            expect(startSpy).toBeCalledTimes(1);
+            expect(startSpy).toBeCalledWith(input, {
+                memory,
+                runTimeoutSecs: timeout,
+                timeoutSecs: 'noTimeout',
+                build,
+                webhooks,
+            });
         });
 
         test('works with token', async () => {
@@ -1182,7 +1051,7 @@ describe('Actor', () => {
 
             const newClientSpy = vitest.spyOn(Actor.prototype, 'newClient');
             const taskSpy = vitest.spyOn(ApifyClient.prototype, 'task');
-            const callSpy = vitest.spyOn(TaskClient.prototype, 'call').mockReturnValue(finishedRun);
+            const startSpy = vitest.spyOn(TaskClient.prototype, 'start').mockResolvedValue(runConfigs.run);
             const callOutput = await Actor.callTask(taskId, input, {
                 token,
                 ...options,
@@ -1190,7 +1059,13 @@ describe('Actor', () => {
 
             expect(newClientSpy).toBeCalledWith({ token });
             expect(taskSpy).toBeCalledWith(taskId);
-            expect(callSpy).toBeCalledWith(input, { memory, runTimeoutSecs: timeout, build, webhooks });
+            expect(startSpy).toBeCalledWith(input, {
+                memory,
+                runTimeoutSecs: timeout,
+                timeoutSecs: 'noTimeout',
+                build,
+                webhooks,
+            });
 
             expect(callOutput).toEqual(finishedRun);
         });
@@ -1391,6 +1266,7 @@ describe('Actor', () => {
     describe('Actor.reboot()', () => {
         const { actId, runId } = globalOptions;
         const { run } = runConfigs;
+        const hangingListener = () => new Promise<void>(() => {});
 
         beforeEach(() => {
             process.env[APIFY_ENV_VARS.IS_AT_HOME] = '1';
@@ -1433,12 +1309,52 @@ describe('Actor', () => {
             // Do the listeners get called?
             expect(migratingSpy).toBeCalledTimes(1);
             expect(persistStateSpy).toBeCalledTimes(1);
+            expect(persistStateSpy).toBeCalledWith({ isMigrating: true });
 
             // Do the listeners finish?
             expect(persistenceStore.length).toBe(2);
 
             // Did the client's reboot method get called?
             expect(rebootMock).toBeCalledTimes(1);
+        });
+
+        test('reboot can be retried after a failed attempt', async () => {
+            const rebootMock = vitest.fn().mockRejectedValueOnce(new Error('reboot failed'));
+            vitest.spyOn(ApifyClient.prototype, 'run').mockReturnValue({ reboot: rebootMock } as any);
+
+            await expect(Actor.reboot({ customAfterSleepMillis: 1 })).rejects.toThrow('reboot failed');
+            await Actor.reboot({ customAfterSleepMillis: 1 });
+
+            expect(rebootMock).toBeCalledTimes(2);
+        });
+
+        test('reboot proceeds when a listener fails or does not finish in time', async () => {
+            const rebootMock = vitest.fn();
+            vitest.spyOn(ApifyClient.prototype, 'run').mockReturnValueOnce({ reboot: rebootMock } as any);
+
+            const events = serviceLocator.getEventManager();
+            events.on(EventType.PERSIST_STATE, async () => {
+                throw new Error('persist failed');
+            });
+            events.on(EventType.MIGRATING, hangingListener);
+
+            await Actor.reboot({ timeoutSecs: 0.1, customAfterSleepMillis: 1 });
+
+            expect(rebootMock).toBeCalledTimes(1);
+        });
+
+        test('reboot timeout does not cancel the enclosing timeout context', async () => {
+            vitest.spyOn(ApifyClient.prototype, 'run').mockReturnValueOnce({ reboot: vitest.fn() } as any);
+            serviceLocator.getEventManager().on(EventType.MIGRATING, hangingListener);
+
+            await addTimeoutToPromise(
+                async () => {
+                    await Actor.reboot({ timeoutSecs: 0.1, customAfterSleepMillis: 1 });
+                    expect(() => tryCancel()).not.toThrow();
+                },
+                10_000,
+                'enclosing handler timed out',
+            );
         });
     });
 
@@ -1668,7 +1584,7 @@ describe('Actor', () => {
 
             await actor.init();
 
-            const crawler = new BasicCrawler({ eventManager: events, requestHandler: async () => {} });
+            const crawler = new BasicCrawler({ requestHandler: async () => {} });
             crawler.setStatusMessage('Finished! Total 10 requests', { isStatusMessageTerminal: true, level: 'INFO' });
             await events.waitForAllListenersToComplete();
 
@@ -1683,7 +1599,7 @@ describe('Actor', () => {
         test('stops forwarding crawlee status messages once the actor exits', async () => {
             const { actor, events } = createIsolatedActor();
             const updateSpy = vitest.spyOn(RunClient.prototype, 'update').mockResolvedValue(stubRun);
-            const crawler = new BasicCrawler({ eventManager: events, requestHandler: async () => {} });
+            const crawler = new BasicCrawler({ requestHandler: async () => {} });
 
             await actor.init();
             await actor.exit({ exit: false, statusMessage: 'All done' });
@@ -1733,6 +1649,17 @@ describe('Actor', () => {
 
             await actor.setValue('some-value', { hello: 'world' });
             await expect(actor.getInput()).resolves.toEqual({ hello: 'world' });
+        });
+
+        test('replaces Google Sheets sharing links in requestsFromUrl entries with CSV export links', async () => {
+            const { actor } = createIsolatedActor({ storageClient: new MemoryStorageBackend() });
+            await actor.setValue(KEY_VALUE_STORE_KEYS.INPUT, {
+                startUrls: [{ requestsFromUrl: 'https://docs.google.com/spreadsheets/d/abc-123/edit?usp=sharing' }],
+            });
+
+            await expect(actor.getInput()).resolves.toEqual({
+                startUrls: [{ requestsFromUrl: 'https://docs.google.com/spreadsheets/d/abc-123/gviz/tq?tqx=out:csv' }],
+            });
         });
 
         describe('working directory fallback', () => {

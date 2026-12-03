@@ -14,6 +14,7 @@ export const sdkActor = (label: string, filename: string, main: () => unknown, .
         source: ActorSource.dirs(join(import.meta.dirname, 'actor-base'), ...overlay)
             .with(inlineMain(filename, main, { path: 'src/main.mjs' }))
             .pin(inject('packs')),
+        token: process.env.TESTER_APIFY_TOKEN,
         syncDelayMs: 0,
     });
 
@@ -26,9 +27,9 @@ export const eachRuntime = (fn: (runtime: 'platform' | 'local') => void): void =
 
 /** A JSON record of the run's default key-value store; throws if the Actor never wrote it. */
 export const getJsonRecord = async <T>(result: RunOutcome, key: string): Promise<T> => {
-    const record = await result.getRecord(key);
+    const record = await result.getRecord<T>(key);
     if (!record) throw new Error(`the run has no "${key}" record`);
-    return JSON.parse(record.value.toString('utf8')) as T;
+    return record.value;
 };
 
 /** For run/storage lookups by ID that `RunTestResult` doesn't cover. */

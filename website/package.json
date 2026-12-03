@@ -15,13 +15,13 @@
     },
     "devDependencies": {
         "@apify/tsconfig": "^0.2.0",
-        "@types/react": "^19.3.0",
+        "@types/react": "^19.3.3",
         "path-browserify": "^1.0.1",
         "rimraf": "^6.1.4",
         "typescript": "~6.0.3"
     },
     "dependencies": {
-        "@apify/docs-theme": "^1.0.282",
+        "@apify/docs-theme": "^1.0.294",
         "@apify/docusaurus-plugin-typedoc-api": "^5.1.16",
         "@docusaurus/core": "^3.10.2",
         "@docusaurus/faster": "^3.10.2",

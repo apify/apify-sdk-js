@@ -24,7 +24,7 @@ export type StorageType = 'Dataset' | 'KeyValueStore' | 'RequestQueue';
 export const DEFAULT_STORAGE_ALIAS = '__default__';
 
 /** The key of the default key-value store record holding this run's alias -> storage id mapping. */
-const ALIAS_MAPPING_RECORD_KEY = '__STORAGE_ALIASES_MAPPING';
+const ALIAS_MAPPING_RECORD_KEY = 'APIFY_STORAGE_ALIASES_MAPPING';
 
 /** Alias -> storage id, keyed as `<type>,<alias>,<credentials hash>` — see `resolveAliasId`. */
 type AliasMapping = Record<string, string>;
@@ -78,6 +78,9 @@ export interface ApifyStorageBackendOptions {
  * `StorageBackend` interface (async factory methods accepting an `id`,
  * a `name`, or an `alias`).
  *
+ * Retries of storage calls are the client's — configure them on the `ApifyClient`. Request queue
+ * calls also end early when the caller's `signal` aborts.
+ *
  * `Actor` wires this up automatically; construct it directly only to use Apify
  * platform storage with crawlee's storage classes outside of `Actor` — e.g. to
  * read another run's output with an explicit token:
@@ -123,10 +126,15 @@ export class ApifyStorageBackend implements StorageBackend {
         return `ApifyStorageBackend:${this.credentialsHash()}`;
     }
 
-    /** Short digest of the API base URL and token — identifies the credentials a storage was opened with. */
-    private credentialsHash(): string {
+    /** Lets crawlee's storage load signal see the API's rate-limit errors. */
+    get stats(): StorageBackend['stats'] {
+        return this.#client.stats;
+    }
+
+    /** Short digest of the API base URL and `identity`, the token unless given — identifies the credentials. */
+    private credentialsHash(identity?: string): string {
         return createHash('sha256')
-            .update(`${this.#client.publicBaseUrl}${this.#client.token ?? ''}`)
+            .update(`${this.#client.publicBaseUrl}${identity || this.#client.token || ''}`)
             .digest('hex')
             .slice(0, 8);
     }
@@ -203,8 +211,10 @@ export class ApifyStorageBackend implements StorageBackend {
      */
     private async resolveAliasId(alias: string, type: StorageType): Promise<string> {
         // The credentials are part of the key, so the same alias opened through two
-        // differently-authenticated backends maps to two storages.
-        const key = [type, alias, this.credentialsHash()].join(',');
+        // differently-authenticated backends maps to two storages. The platform issues a new run token
+        // on migration, reboot and resurrection, so the run's own token is identified by its user.
+        const runUserId = this.#client.token === this.#config?.token ? this.#config?.userId : undefined;
+        const key = [type, alias, this.credentialsHash(runUserId)].join(',');
 
         return this.#aliasLock.runExclusive(async () => {
             const store = this.aliasMappingStore();

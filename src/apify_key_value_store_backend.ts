@@ -7,7 +7,11 @@ import type {
     KeyValueStoreListKeysResult,
     KeyValueStoreRecord,
 } from '@crawlee/types';
-import type { KeyValueStoreClient } from 'apify-client';
+import type { KeyValueStoreClient, KeyValueStoreResource } from 'apify-client';
+
+/** {@link KeyValueStoreInfo} extended with the fields the Apify platform reports. */
+export interface ApifyKeyValueStoreInfo
+    extends KeyValueStoreInfo, Omit<KeyValueStoreResource, keyof KeyValueStoreInfo> {}
 
 /**
  * Implements crawlee v4's {@link KeyValueStoreBackend} interface on top of `apify-client`'s
@@ -24,7 +28,7 @@ export class ApifyKeyValueStoreBackend implements KeyValueStoreBackend {
         this.#client = client;
     }
 
-    async getMetadata(): Promise<KeyValueStoreInfo> {
+    async getMetadata(): Promise<ApifyKeyValueStoreInfo> {
         const metadata = await this.#client.get();
         if (!metadata) {
             throw new Error('Key-value store not found or has been deleted.');
@@ -46,7 +50,8 @@ export class ApifyKeyValueStoreBackend implements KeyValueStoreBackend {
     async getValue(key: string): Promise<KeyValueStoreRecord | undefined> {
         // Storage backends are byte transports — the KeyValueStore frontend parses values
         // according to their content type, so the record must be returned unparsed.
-        return this.#client.getRecord(key, { buffer: true });
+        // The client may type the bytes as a `Uint8Array`; in Node.js they are always a `Buffer`.
+        return this.#client.getRecord(key, { buffer: true }) as Promise<KeyValueStoreRecord | undefined>;
     }
 
     async setValue(record: KeyValueStoreInputRecord): Promise<void> {

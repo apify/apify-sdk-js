@@ -1,15 +1,21 @@
-import { Dataset, KeyValueStore } from '@crawlee/core';
-import type { ActorRunPricingInfo, ApifyClient } from 'apify-client';
+import { Dataset, RecoverableState, withDirectStorageAccess } from '@crawlee/core';
+import type { ActorResource, ActorRunPricingInfo, ApifyClient, Run as ClientActorRun } from 'apify-client';
+import { z } from 'zod';
 
+import { META_ORIGINS } from '@apify/consts';
 import log from '@apify/log';
 
 import type { Configuration } from './configuration.js';
 import { ReentrantAsyncLock } from './utils.js';
 
-interface ChargingStateItem {
-    chargeCount: number;
-    totalChargedAmount: number;
-}
+/** Key of the default key-value store record that carries the charged event counts across a container restart. */
+export const CHARGING_STATE_KEY = 'APIFY_ACTOR_CHARGING_STATE';
+
+const chargingStateSchema = z.object({
+    chargedEventCounts: z.record(z.string(), z.number().int().nonnegative()),
+});
+
+type ChargingState = z.infer<typeof chargingStateSchema>;
 
 interface IdempotentCharge {
     eventName: string;
@@ -22,6 +28,20 @@ interface IdempotentCharge {
 const IDEMPOTENCY_KEY_TTL_MILLIS = 3 * 60 * 1000;
 
 export const DEFAULT_DATASET_ITEM_EVENT = 'apify-default-dataset-item';
+
+/**
+ * The pricing history includes scheduled future changes, so the effective entry is the latest one
+ * with `startedAt <= now`, not the last one.
+ *
+ * Resolved once at init on purpose. A change kicking in mid-run only affects local event titles and
+ * "unknown event" warnings; the platform prices each charge from its own current pricing anyway.
+ */
+function getEffectivePricingInfo(pricingInfos: ActorRunPricingInfo[], now = new Date()) {
+    return pricingInfos
+        .filter((info) => new Date(info.startedAt) <= now)
+        .sort((a, b) => new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime())
+        .at(-1);
+}
 
 export interface ChargeOptions {
     /**
@@ -40,8 +60,16 @@ export interface ChargeOptions {
      * A unique key preventing a retried operation from being charged for twice - e.g. a request handler rerun by a retry.
      * A repeat under the same key within three minutes is not sent to the API and reports the `chargedCount` of
      * the original call, or zero if it names a different event. Like the platform, the key is forgotten afterwards.
+     * In a multi-tenant Server Actor run, every call is sent and the platform deduplicates it.
      */
     idempotencyKey?: string;
+
+    /**
+     * ID of the Server Actor request being charged, taken from the `X-Actor-Request-ID` header of the incoming request.
+     * Required for multi-tenant Server Actor runs, where it maps the charge to the caller's account instead of the account that started the run.
+     * Ignored elsewhere.
+     */
+    requestId?: string;
 }
 
 export interface ChargeResult {
@@ -88,19 +116,20 @@ export interface ActorPricingInfo {
  * Handles pay-per-event charging.
  */
 export class ChargingManager {
-    readonly #LOCAL_CHARGING_LOG_DATASET_NAME = 'charging_log';
-    readonly #PLATFORM_CHARGING_LOG_DATASET_ID_KEY = 'CHARGING_LOG_DATASET_ID';
+    readonly #LOCAL_CHARGING_LOG_DATASET_NAME = 'charging-log';
 
     #maxTotalChargeUsd: number;
     #isAtHome: boolean;
     #actorRunId?: string;
     #pricingModel?: ActorRunPricingInfo['pricingModel'];
+    /** Multi-tenant Server Actor runs carry no pricing snapshot; pricing comes from the Actor and the platform prices per caller. */
+    #isMultiTenant = false;
     #purgeChargingLogDataset: boolean;
-    #useChargingLogDataset: boolean;
     #notPpeWarningPrinted = false;
 
     #pricingInfo: Record<string, { price: number; title: string }> = {};
-    #chargingState?: Record<string, ChargingStateItem>;
+    /** The charged event counts, persisted to the default key-value store in a pay-per-event run on the platform. */
+    #chargingState?: RecoverableState<ChargingState>;
     #chargingLogDataset?: Dataset;
 
     /** Charges made with an idempotency key, by key, in insertion (and therefore expiry) order. */
@@ -110,21 +139,34 @@ export class ChargingManager {
 
     #apifyClient: ApifyClient;
     #configuration: Configuration;
+    #getCurrentRun: () => Promise<ClientActorRun | undefined>;
+    #getCurrentActor: () => Promise<ActorResource | undefined>;
 
-    constructor(configuration: Configuration, apifyClient: ApifyClient) {
+    constructor(
+        configuration: Configuration,
+        apifyClient: ApifyClient,
+        getCurrentRun: () => Promise<ClientActorRun | undefined>,
+        getCurrentActor: () => Promise<ActorResource | undefined>,
+    ) {
         this.#configuration = configuration;
         this.#maxTotalChargeUsd = configuration.maxTotalChargeUsd || Infinity; // convert `0` to `Infinity` in case the value is an empty string
         this.#isAtHome = configuration.isAtHome;
         this.#actorRunId = configuration.actorRunId;
         this.#purgeChargingLogDataset = configuration.purgeOnStart;
-        this.#useChargingLogDataset = configuration.useChargingLogDataset;
 
         this.#apifyClient = apifyClient;
+        this.#getCurrentRun = getCurrentRun;
+        this.#getCurrentActor = getCurrentActor;
     }
 
     /** A shortcut - true if the Actor runs with the pay-per-event pricing model. */
     get isPayPerEvent(): boolean {
         return this.#pricingModel === 'PAY_PER_EVENT';
+    }
+
+    /** True in a multi-tenant Server Actor run, which charges per request with `requestId` only. */
+    get isMultiTenant(): boolean {
+        return this.#isMultiTenant;
     }
 
     private async fetchPricingInfo(): Promise<{
@@ -133,11 +175,21 @@ export class ChargingManager {
         maxTotalChargeUsd: number;
     }> {
         if (this.#configuration.actorPricingInfo && this.#configuration.chargedEventCounts) {
-            return {
-                pricingInfo: JSON.parse(this.#configuration.actorPricingInfo) as ActorRunPricingInfo,
-                chargedEventCounts: JSON.parse(this.#configuration.chargedEventCounts) as Record<string, number>,
-                maxTotalChargeUsd: this.#configuration.maxTotalChargeUsd || Infinity,
-            };
+            const pricingInfo = JSON.parse(this.#configuration.actorPricingInfo) as ActorRunPricingInfo;
+
+            // Multi-tenant runs get an empty snapshot (`{}`); only the run tells them apart from free Server Actor runs.
+            const isMultiTenantCandidate =
+                pricingInfo.pricingModel === undefined &&
+                this.#isAtHome &&
+                this.#configuration.metaOrigin === META_ORIGINS.STANDBY;
+
+            if (!isMultiTenantCandidate) {
+                return {
+                    pricingInfo,
+                    chargedEventCounts: JSON.parse(this.#configuration.chargedEventCounts) as Record<string, number>,
+                    maxTotalChargeUsd: this.#configuration.maxTotalChargeUsd || Infinity,
+                };
+            }
         }
 
         if (this.#isAtHome) {
@@ -145,9 +197,24 @@ export class ChargingManager {
                 throw new Error('Actor run ID not found even though the Actor is running on Apify');
             }
 
-            const run = await this.#apifyClient.run(this.#actorRunId).get();
+            const run = await this.#getCurrentRun();
             if (run === undefined) {
                 throw new Error('Actor run not found');
+            }
+
+            if (run.standby?.deployment.startsWith('MULTI_TENANT')) {
+                const actor = await this.#getCurrentActor();
+                if (actor === undefined) {
+                    throw new Error('Actor not found');
+                }
+
+                this.#isMultiTenant = true;
+
+                return {
+                    pricingInfo: getEffectivePricingInfo(actor.pricingInfos ?? []),
+                    chargedEventCounts: {}, // the run's counts mix all callers
+                    maxTotalChargeUsd: Infinity, // the platform prices and limits per caller
+                };
             }
 
             return {
@@ -169,12 +236,6 @@ export class ChargingManager {
      */
     async init(): Promise<void> {
         // Validate config - it may have changed since the instantiation
-        if (this.#useChargingLogDataset && this.#isAtHome) {
-            throw new Error(
-                'Using the ACTOR_USE_CHARGING_LOG_DATASET environment variable is only supported in a local development environment',
-            );
-        }
-
         if (this.#configuration.testPayPerEvent) {
             if (this.#isAtHome) {
                 throw new Error(
@@ -206,45 +267,43 @@ export class ChargingManager {
             this.#maxTotalChargeUsd = maxTotalChargeUsd;
         }
 
-        this.#chargingState = {};
+        // The platform fills the env var with the counts recorded when the run started, so after a reboot, migration
+        // or restart they miss what an earlier container charged. On the platform the counts are therefore also kept
+        // in the default key-value store, and the persisted ones take over where they are higher. A multi-tenant run
+        // has no counts of its own to keep.
+        this.#chargingState = new RecoverableState<ChargingState>({
+            defaultState: { chargedEventCounts: {} },
+            persistStateKey: CHARGING_STATE_KEY,
+            persistenceEnabled: this.#isAtHome && this.isPayPerEvent && !this.#isMultiTenant,
+            deserialize: chargingStateSchema,
+            configuration: this.#configuration,
+        });
+        await this.#chargingState.initialize();
 
         for (const [eventName, chargeCount] of Object.entries(chargedEventCounts ?? {})) {
-            this.#chargingState[eventName] = {
-                chargeCount,
-                totalChargedAmount: chargeCount * (this.#pricingInfo[eventName]?.price ?? 0),
-            };
+            this.#chargedEventCounts[eventName] = Math.max(this.#chargedEventCounts[eventName] ?? 0, chargeCount);
         }
 
-        if (!this.isPayPerEvent || !this.#useChargingLogDataset) {
+        if (this.#isAtHome || !this.isPayPerEvent) {
             return;
         }
 
-        // Set up charging log dataset
-        if (this.#isAtHome) {
-            const datasetId = await this.ensureChargingLogDatasetOnPlatform();
-
-            this.#chargingLogDataset = await Dataset.open(datasetId);
-        } else {
-            if (this.#purgeChargingLogDataset) {
-                const dataset = await Dataset.open(this.#LOCAL_CHARGING_LOG_DATASET_NAME);
-                await dataset.drop();
-            }
-
-            this.#chargingLogDataset = await Dataset.open(this.#LOCAL_CHARGING_LOG_DATASET_NAME);
+        // Local pay-per-event runs log every charge into a dataset for debugging.
+        if (this.#purgeChargingLogDataset) {
+            const dataset = await Dataset.open(this.#LOCAL_CHARGING_LOG_DATASET_NAME);
+            await dataset.drop();
         }
+
+        this.#chargingLogDataset = await Dataset.open(this.#LOCAL_CHARGING_LOG_DATASET_NAME);
     }
 
-    private async ensureChargingLogDatasetOnPlatform(): Promise<string> {
-        const defaultStore = await KeyValueStore.open();
-
-        const storedDatasetId = await defaultStore.getValue<string>(this.#PLATFORM_CHARGING_LOG_DATASET_ID_KEY);
-        if (storedDatasetId !== null) {
-            return storedDatasetId;
-        }
-
-        const dataset = await this.#apifyClient.datasets().getOrCreate();
-        await defaultStore.setValue(this.#PLATFORM_CHARGING_LOG_DATASET_ID_KEY, dataset.id);
-        return dataset.id;
+    /**
+     * Persist the charged event counts one last time and stop listening for the persist state events.
+     *
+     * @internal
+     */
+    async teardown(): Promise<void> {
+        await this.#chargingState?.teardown();
     }
 
     /**
@@ -253,6 +312,14 @@ export class ChargingManager {
      */
     get isInitialized(): boolean {
         return this.#chargingState !== undefined;
+    }
+
+    get #chargedEventCounts(): Record<string, number> {
+        if (this.#chargingState === undefined) {
+            throw new Error('ChargingManager is not initialized');
+        }
+
+        return this.#chargingState.currentValue.chargedEventCounts;
     }
 
     /**
@@ -287,9 +354,13 @@ export class ChargingManager {
      * rather than batching via `count` — this gives finer control over budget consumption
      * and avoids situations where more work is requested than the budget allows.
      *
+     * **Note:** `idempotencyKey` is scoped to the whole run, not to `requestId`. In a multi-tenant
+     * Server Actor run, a key reused across requests charges only the first caller, so it must
+     * be globally unique (e.g. derived from `requestId`).
+     *
      * @param options The name of the event to charge for and the number of events to be charged.
      */
-    async charge({ eventName, count = 1, idempotencyKey }: ChargeOptions): Promise<ChargeResult> {
+    async charge({ eventName, count = 1, idempotencyKey, requestId }: ChargeOptions): Promise<ChargeResult> {
         if (idempotencyKey !== undefined && idempotencyKey.trim() === '') {
             throw new Error('idempotencyKey must not be blank');
         }
@@ -309,9 +380,21 @@ export class ChargingManager {
             };
         }
 
-        const chargingState = this.#chargingState;
+        if (this.#isMultiTenant) {
+            return await this.chargeServerRequest(eventName, count, idempotencyKey, requestId);
+        }
 
-        if (chargingState === undefined) {
+        // Match the Python SDK: a non-positive count never reaches the platform and never
+        // mutates local charge state (a negative count would otherwise decrement the budget).
+        if (count <= 0) {
+            return {
+                eventChargeLimitReached: false,
+                chargedCount: 0,
+                chargeableWithinLimit: this.calculateChargeableWithinLimit(),
+            };
+        }
+
+        if (this.#chargingState === undefined) {
             throw new Error('ChargingManager is not initialized');
         }
 
@@ -379,6 +462,7 @@ export class ChargingManager {
                         eventName,
                         count: chargedCount,
                         idempotencyKey,
+                        requestId,
                     });
                 } else {
                     log.warning(`Attempting to charge for an unknown event '${eventName}'`);
@@ -387,12 +471,7 @@ export class ChargingManager {
 
             // Count the charge only after the API call succeeds, so a failed call retried under the same key
             // is counted once.
-            chargingState[eventName] ??= {
-                chargeCount: 0,
-                totalChargedAmount: 0,
-            };
-            chargingState[eventName].chargeCount += chargedCount;
-            chargingState[eventName].totalChargedAmount += chargedCount * pricingInfo.price;
+            this.#chargedEventCounts[eventName] = (this.#chargedEventCounts[eventName] ?? 0) + chargedCount;
 
             // Remember the key for every charge that was counted, including events the API never receives,
             // such as synthetic ones - those are counted locally and a repeat would count them twice.
@@ -400,15 +479,20 @@ export class ChargingManager {
                 this.setIdempotentCharge(idempotencyKey, { eventName, chargedCount });
             }
 
-            if (this.#chargingLogDataset !== undefined) {
-                await this.#chargingLogDataset.pushData({
-                    eventName,
-                    eventTitle: pricingInfo.title,
-                    eventPriceUsd: pricingInfo.price,
-                    chargedCount,
-                    idempotencyKey,
-                    timestamp: new Date().toISOString(),
-                });
+            // The charge is not rolled back with a storage transaction, so neither is its log entry.
+            const chargingLogDataset = this.#chargingLogDataset;
+            if (chargingLogDataset !== undefined) {
+                await withDirectStorageAccess(async () =>
+                    chargingLogDataset.pushData({
+                        eventName,
+                        eventTitle: pricingInfo.title,
+                        eventPriceUsd: pricingInfo.price,
+                        chargedCount,
+                        idempotencyKey,
+                        requestId,
+                        timestamp: new Date().toISOString(),
+                    }),
+                );
             }
 
             if (chargedCount < count) {
@@ -424,6 +508,45 @@ export class ChargingManager {
                 chargeableWithinLimit: this.calculateChargeableWithinLimit(),
             };
         });
+    }
+
+    /**
+     * The platform prices, limits and deduplicates each caller's charges itself, so nothing is counted or enforced
+     * locally, and every call is sent - the platform discards a repeat under an idempotency key used earlier in the
+     * run, even by another caller.
+     */
+    private async chargeServerRequest(
+        eventName: string,
+        count: number,
+        idempotencyKey: string | undefined,
+        requestId: string | undefined,
+    ): Promise<ChargeResult> {
+        if (eventName.startsWith('apify-')) {
+            throw new Error(`Cannot charge for synthetic event '${eventName}' in a multi-tenant Server Actor run`);
+        }
+
+        if (!requestId) {
+            throw new Error(
+                `Charging for '${eventName}' in a multi-tenant Server Actor run requires \`requestId\` - pass the value of the incoming request's X-Actor-Request-ID header to Actor.charge().`,
+            );
+        }
+
+        let chargedCount = 0;
+
+        if (count <= 0) {
+            // Nothing to charge.
+        } else if (this.#pricingInfo[eventName] === undefined) {
+            log.warning(`Attempting to charge for an unknown event '${eventName}'`);
+        } else {
+            await this.#apifyClient.run(this.#actorRunId!).charge({ eventName, count, idempotencyKey, requestId });
+            chargedCount = count;
+        }
+
+        return {
+            eventChargeLimitReached: false,
+            chargedCount,
+            chargeableWithinLimit: this.calculateChargeableWithinLimit(),
+        };
     }
 
     private getIdempotentCharge(idempotencyKey: string): IdempotentCharge | undefined {
@@ -460,7 +583,7 @@ export class ChargingManager {
             throw new Error('ChargingManager is not initialized');
         }
 
-        return this.#chargingState[eventName]?.chargeCount ?? 0;
+        return this.#chargedEventCounts[eventName] ?? 0;
     }
 
     /**
@@ -479,8 +602,8 @@ export class ChargingManager {
             throw new Error('ChargingManager is not initialized');
         }
 
-        const result = Object.values(this.#chargingState)
-            .map(({ totalChargedAmount }) => totalChargedAmount)
+        const result = Object.entries(this.#chargedEventCounts)
+            .map(([eventName, count]) => count * (this.calculateEventPrice(eventName) ?? 0))
             .reduce((sum, inc) => sum + inc, 0);
 
         // Keeping float precision issues at bay
@@ -506,7 +629,8 @@ export class ChargingManager {
     }
 
     private calculateEventPrice(eventName: string): number | undefined {
-        return this.#isAtHome ? this.#pricingInfo[eventName]?.price : 1; // Use a nonzero price for local development so that the maximum budget can be reached
+        // Unknown events cost $1 in local development so that the maximum budget can be reached.
+        return this.#pricingInfo[eventName]?.price ?? (this.#isAtHome ? undefined : 1);
     }
 
     private calculateMaxChargesByPrice(price: number): number {

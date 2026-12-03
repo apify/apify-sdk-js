@@ -32,9 +32,6 @@ testActor(actor, 'basic functionality', async ({ expect, run }) => {
 
     expect(runInfo.status).toBe('SUCCEEDED');
     expect(runInfo.chargedEventCounts).toEqual({ foobar: 4 });
-
-    const record = await result.getKeyValueStoreClient().getRecord('CHARGING_LOG_DATASET_ID');
-    expect(record?.value ?? null, 'Charging dataset ID must not be present').toBeNull();
 });
 
 testActor(actor, 'charge limit', async ({ expect, run }) => {
