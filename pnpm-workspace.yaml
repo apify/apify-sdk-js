@@ -9,6 +9,10 @@ minimumReleaseAgeExclude:
   - 'apify'
   - 'crawlee'
   - 'got-scraping'
+  - 'fingerprint-generator'
+  - 'fingerprint-injector'
+  - 'generative-bayesian-network'
+  - 'header-generator'
   # Renovate security update: vitest@4.1.0
   - vitest@4.1.0
 
