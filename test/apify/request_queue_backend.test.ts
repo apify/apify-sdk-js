@@ -294,6 +294,24 @@ describe('ApifyRequestQueueSharedBackend', () => {
         expect(await backend.fetchNextRequest()).toEqual(expect.objectContaining({ uniqueKey: 'a' }));
     });
 
+    test('a locked request that is not found yet stays in the local head and is retried', async () => {
+        const api = createMockApiClient();
+        // The lock is handed out once; later head reads skip the locked request.
+        api.listAndLockHead.mockResolvedValueOnce({
+            items: [{ id: id('a'), uniqueKey: 'a', url: 'https://example.com/a' }],
+            queueHasLockedRequests: true,
+            clientKey: 'client-key',
+        } as never);
+        api.getRequest
+            .mockResolvedValueOnce(undefined as never)
+            .mockResolvedValue({ ...request('a'), id: id('a') } as never);
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+
+        await expect(backend.fetchNextRequest()).resolves.toBeUndefined();
+        expect(await backend.isEmpty()).toBe(false);
+        expect(await backend.fetchNextRequest()).toEqual(expect.objectContaining({ uniqueKey: 'a' }));
+    });
+
     test('the lock duration follows the expected processing time and only ever rises', async () => {
         const api = createMockApiClient();
         const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));

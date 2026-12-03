@@ -126,8 +126,10 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
             throw error;
         }
         if (!request) {
-            // The head read can briefly report a request the main table does not serve yet — leave
-            // it out of the local head; it will reappear in a later head read.
+            // The head read can briefly report a request the main table does not serve yet. It is
+            // still locked by this client, so later head reads skip it — keep it in the local head
+            // so the next fetch retries it instead of waiting out the lock.
+            this.#headIds.push(id);
             log.debug(`Request fetched from the queue head was not found (id: ${id}), will be retried later`);
             return undefined;
         }
