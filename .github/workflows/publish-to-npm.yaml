@@ -15,7 +15,6 @@ on:
                 options:
                     - latest
                     - next
-                    - next-v4
                     - rc
 
 permissions:
@@ -74,7 +73,7 @@ jobs:
                   prerelease_id: ${{ inputs.tag == 'rc' && 'rc' || 'beta' }}
                   prerelease_registry: npm
                   prerelease_package: apify
-                  premajor_version: ${{ (inputs.tag == 'next-v4' || inputs.tag == 'rc') && '4' || '' }}
+                  premajor_version: ${{ inputs.tag == 'rc' && '5' || '' }}
                   add-github-links: false
 
             - name: Set pre-release version
