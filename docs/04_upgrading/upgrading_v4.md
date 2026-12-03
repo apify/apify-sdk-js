@@ -9,6 +9,10 @@ This page summarizes the breaking changes between Apify SDK v3 and v4. Apify SDK
 
 The SDK now requires **Node.js 22.15 or newer**.
 
+## TypeScript 5.9+
+
+Type-checking against the SDK's declarations needs **TypeScript 5.9 or newer**, the same as Crawlee v4 and apify-client 3. Plain JavaScript projects are unaffected.
+
 ## ESM
 
 The SDK is now published as native ESM (the package is `"type": "module"`) and no longer ships a separate CommonJS build. This does **not** change how you load it: the SDK has no top-level `await`, and the supported Node.js versions can `require()` ESM modules, so both `import` and `require('apify')` keep working.
