@@ -278,7 +278,7 @@
                                         },
                                         "name": "ConfigurationOptions",
                                         "package": "@crawlee/core",
-                                        "externalUrl": "https://crawlee.dev/js/api/core/interface/ConfigurationOptions"
+                                        "externalUrl": "https://crawlee.dev/js/api/3.18/core/interface/ConfigurationOptions"
                                     },
                                     "defaultValue": "{}"
                                 }
@@ -942,7 +942,7 @@
                                                 },
                                                 "name": "Webhook",
                                                 "package": "apify-client",
-                                                "externalUrl": "https://docs.apify.com/api/client/js/reference/interface/Webhook"
+                                                "externalUrl": "https://docs.apify.com/api/client/js/reference/2/interface/Webhook"
                                             }
                                         ]
                                     }
@@ -9161,7 +9161,7 @@
                                         },
                                         "name": "ConfigurationOptions",
                                         "package": "@crawlee/core",
-                                        "externalUrl": "https://crawlee.dev/js/api/core/interface/ConfigurationOptions"
+                                        "externalUrl": "https://crawlee.dev/js/api/3.18/core/interface/ConfigurationOptions"
                                     }
                                 }
                             ],
@@ -10634,7 +10634,7 @@
                                             },
                                             "name": "ConfigurationOptions",
                                             "package": "@crawlee/core",
-                                            "externalUrl": "https://crawlee.dev/js/api/core/interface/ConfigurationOptions"
+                                            "externalUrl": "https://crawlee.dev/js/api/3.18/core/interface/ConfigurationOptions"
                                         }
                                     }
                                 },
@@ -13858,7 +13858,7 @@
                                         },
                                         "name": "StorageManagerOptions",
                                         "package": "@crawlee/core",
-                                        "externalUrl": "https://crawlee.dev/js/api/core/interface/StorageManagerOptions"
+                                        "externalUrl": "https://crawlee.dev/js/api/3.18/core/interface/StorageManagerOptions"
                                     }
                                 }
                             ],
@@ -16336,7 +16336,7 @@
                                         },
                                         "name": "StorageManagerOptions",
                                         "package": "@crawlee/core",
-                                        "externalUrl": "https://crawlee.dev/js/api/core/interface/StorageManagerOptions"
+                                        "externalUrl": "https://crawlee.dev/js/api/3.18/core/interface/StorageManagerOptions"
                                     },
                                     "defaultValue": "{}"
                                 }
@@ -38439,7 +38439,7 @@
                                                     },
                                                     "name": "StorageManagerOptions",
                                                     "package": "@crawlee/core",
-                                                    "externalUrl": "https://crawlee.dev/js/api/core/interface/StorageManagerOptions"
+                                                    "externalUrl": "https://crawlee.dev/js/api/3.18/core/interface/StorageManagerOptions"
                                                 }
                                             }
                                         ]
@@ -45200,7 +45200,7 @@
                     },
                     "name": "ConfigurationOptions",
                     "package": "@crawlee/core",
-                    "externalUrl": "https://crawlee.dev/js/api/core/interface/ConfigurationOptions"
+                    "externalUrl": "https://crawlee.dev/js/api/3.18/core/interface/ConfigurationOptions"
                 }
             ]
         },
