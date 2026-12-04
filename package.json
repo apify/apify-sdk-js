@@ -95,7 +95,7 @@
         "@playwright/browser-chromium": "^1.65.1",
         "@types/node": "^26.6.11",
         "@types/ws": "^8.18.2",
-        "apify-test-tools": "github:apify/apify-test-tools#7a35b291108eee588fc04c85c5719003b83bd878",
+        "apify-test-tools": "github:apify/apify-test-tools#f768dba6c464564469984040731ac376109bd7ee",
         "commitlint": "^21.3.0",
         "crawlee": "^4.0.0",
         "husky": "^9.1.7",
