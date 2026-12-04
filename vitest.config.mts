@@ -13,6 +13,11 @@ export default defineConfig({
     },
     test: {
         globals: true,
+        // The e2e tests annotate every Actor run with its link. As GitHub notices those flood the log, and only
+        // 10 of them are kept. A failed test still prints its run link with the failure.
+        ...(process.env.GITHUB_ACTIONS && {
+            reporters: ['default', ['github-actions', { displayAnnotations: false }]],
+        }),
         coverage: {
             provider: 'v8',
             reporter: ['text', 'lcov', 'cobertura'],
