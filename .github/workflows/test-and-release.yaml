@@ -152,6 +152,27 @@ jobs:
             - name: Format check
               run: pnpm format:check
 
+    api_surface:
+        name: Public API surface
+        runs-on: ubuntu-22.04
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            - name: Use Node.js 24
+              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              with:
+                  node-version: 24
+
+            - name: Install pnpm and dependencies
+              uses: apify/actions/pnpm-install@v1.6.1
+
+            - name: Build
+              run: pnpm ci:build
+
+            - name: Check public API surface
+              run: pnpm api:check
+
     publish:
         name: Publish
         if: (github.ref == 'refs/heads/3.x') && !contains(github.event.head_commit.message, 'docs:')
