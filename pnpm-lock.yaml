@@ -301,8 +301,8 @@ importers:
   website:
     dependencies:
       '@apify/docs-theme':
-        specifier: ^1.0.294
-        version: 1.0.294(e7df75683acc5a4a577040e55c931d6b)
+        specifier: ^1.0.295
+        version: 1.0.295(e7df75683acc5a4a577040e55c931d6b)
       '@apify/docusaurus-plugin-typedoc-api':
         specifier: ^5.1.16
         version: 5.1.16(7f79a84293795c129c9e6534574e3e44)
@@ -526,8 +526,8 @@ packages:
       react: '> 18.0.0'
       react-dom: '> 18.0.0'
 
-  '@apify/docs-theme@1.0.294':
-    resolution: {integrity: sha512-9k08XlugABhIwMlYSY5/wLeSYcP7PQ5OrOFuiWerMBSBsp+dd9eleITNOnQgnQIlk+r1ddOaAczBt6aHcTymPg==}
+  '@apify/docs-theme@1.0.295':
+    resolution: {integrity: sha512-T61llsGhlP+6JQSYdLOfJiN7H0Denv9r7S8wlFZn72t/y1J1idVYLRxvNrcXaLwuwV7s3nXQTKtRJnxeo9jAVw==}
     peerDependencies:
       clsx: '*'
       react: '*'
@@ -9447,7 +9447,7 @@ snapshots:
       - search-insights
       - supports-color
 
-  '@apify/docs-theme@1.0.294(e7df75683acc5a4a577040e55c931d6b)':
+  '@apify/docs-theme@1.0.295(e7df75683acc5a4a577040e55c931d6b)':
     dependencies:
       '@apify/docs-search-modal': 1.4.0(@algolia/client-search@5.65.1)(@babel/core@7.29.17(supports-color@8.1.1))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react-is@16.13.1)(react@19.3.1)(search-insights@2.17.3)(supports-color@8.1.1)
       '@apify/ui-icons': 1.61.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
