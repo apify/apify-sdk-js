@@ -107,6 +107,7 @@ module.exports = {
                     showLastUpdateAuthor: false,
                     showLastUpdateTime: false,
                     path: '../docs',
+                    exclude: ['public-api/**'],
                     sidebarPath: './sidebars.js',
                     rehypePlugins: [externalLinkProcessor],
                     editUrl:
