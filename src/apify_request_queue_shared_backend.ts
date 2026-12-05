@@ -21,6 +21,9 @@ const DEFAULT_REQUEST_LOCK_SECS = 3 * 60;
 /** How many head requests to lock per `listAndLockHead` round-trip. */
 const HEAD_LOCK_LIMIT = 25;
 
+/** How many times a head request that is not found is retried before it is given up on. */
+const MAX_NOT_FOUND_ATTEMPTS = 5;
+
 /** Locally cached dedup information about a request that reached the platform. */
 interface CachedRequestInfo {
     wasAlreadyHandled: boolean;
@@ -41,6 +44,8 @@ interface CachedRequestInfo {
 export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
     /** Ids of requests locked by this client and waiting to be handed out by `fetchNextRequest`. */
     readonly #headIds: string[] = [];
+    // Not-found fetches per id, so an id that never appears is given up on instead of retried forever.
+    readonly #notFoundAttempts = new Map<string, number>();
 
     /** Dedup records for requests known to exist on the platform, keyed by id. */
     readonly #cachedRequestInfo = new LruCache<CachedRequestInfo>({ maxLength: MAX_CACHED_REQUESTS });
@@ -129,10 +134,17 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
             // The head read can briefly report a request the main table does not serve yet. It is
             // still locked by this client, so later head reads skip it — keep it in the local head
             // so the next fetch retries it instead of waiting out the lock.
-            this.#headIds.push(id);
-            log.debug(`Request fetched from the queue head was not found (id: ${id}), will be retried later`);
+            const attempts = (this.#notFoundAttempts.get(id) ?? 0) + 1;
+            if (attempts < MAX_NOT_FOUND_ATTEMPTS) {
+                this.#notFoundAttempts.set(id, attempts);
+                this.#headIds.push(id);
+            } else {
+                this.#notFoundAttempts.delete(id);
+            }
+            log.debug(`Request fetched from the queue head was not found (id: ${id}), attempt ${attempts}`);
             return undefined;
         }
+        this.#notFoundAttempts.delete(id);
         if (request.handledAt) {
             // Handled by another client in the meantime.
             this.cacheRequestInfo(id, { wasAlreadyHandled: true });

@@ -312,6 +312,20 @@ describe('ApifyRequestQueueSharedBackend', () => {
         expect(await backend.fetchNextRequest()).toEqual(expect.objectContaining({ uniqueKey: 'a' }));
     });
 
+    test('a request that is never found is given up on after a few retries', async () => {
+        const api = createMockApiClient();
+        api.listAndLockHead.mockResolvedValueOnce({
+            items: [{ id: id('a'), uniqueKey: 'a', url: 'https://example.com/a' }],
+            queueHasLockedRequests: true,
+            clientKey: 'client-key',
+        } as never);
+        api.getRequest.mockResolvedValue(undefined as never);
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+
+        for (let i = 0; i < 5; i++) await backend.fetchNextRequest();
+        expect(await backend.isEmpty()).toBe(true);
+    });
+
     test('the lock duration follows the expected processing time and only ever rises', async () => {
         const api = createMockApiClient();
         const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
