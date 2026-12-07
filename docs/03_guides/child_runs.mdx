@@ -1,7 +1,7 @@
 ---
 id: child-runs
 title: Child runs
-description: Track, abort and limit the runs started by your Actor
+description: Track, name, abort and limit the runs started by your Actor
 ---
 
 import ApiLink from '@site/src/components/ApiLink';
@@ -49,7 +49,7 @@ await Actor.call(
 await Actor.exit();
 ```
 
-A hard abort, timeout or crash of your run leaves the child run running, and so does ending your run without `Actor.exit()`. Once your run is being aborted or is exiting, a call with `abortWithParent` throws instead of starting a run. The option cannot be combined with `token`.
+A hard abort, timeout or crash of your run leaves the child run running, and so does ending your run without `Actor.exit()`. Once your run is being aborted or is exiting, a call with `abortWithParent` throws instead of starting a run or returning a named one. The option cannot be combined with `token`.
 
 ### Limiting concurrent child runs
 
@@ -68,8 +68,34 @@ await Promise.all(urls.map((url) => Actor.call('apify/website-content-crawler', 
 await Actor.exit();
 ```
 
+### Naming child runs
+
+With the `runName` option, all calls with the same run name return the same child run, also after a migration, reboot or resurrection of your run. The first call starts the run, and the later calls return it instead of starting a new one. A run name can contain letters, digits, `_` and `-`.
+
+```javascript
+import { Actor } from 'apify';
+
+await Actor.init();
+
+// After a migration, the call waits for the run started before it instead of starting a new one.
+const run = await Actor.call(
+    'apify/website-content-crawler',
+    { startUrls: [{ url: 'https://crawlee.dev' }] },
+    { runName: 'crawl-docs' },
+);
+console.log(`The crawl finished with status ${run.status}`);
+
+await Actor.exit();
+```
+
+A call returns the recorded run in whatever status it is in. `Actor.call()` and `Actor.callTask()` wait for it to finish, while `Actor.start()` and `Actor.startTask()` return it right away. A finished run is returned in its final status by every later call, even if it failed. To try again, use a different run name, or call `resurrect()` on the run's client from `Actor.childRuns()`, whose `runName` property holds the run name. If your run is restarted on error and fails because of a failed named child run, it fails again after every restart, since the call returns the same failed run.
+
+A run name identifies one call site, so reusing it for a different Actor, task, input, `build`, `forcePermissionLevel` or `webhooks` throws. The other options, such as `memory` or `timeout`, are not checked. Keep the input the same in every process, since a value that changes between processes, such as the current time, makes the call throw after a migration. An input that is not sent as JSON, such as a `Buffer`, is not checked, and a warning is logged.
+
+When the recorded run no longer exists, a new run is started under the same name. Concurrent calls with the same run name start one run, and the other calls wait for it. A call that returns a recorded run doesn't wait for a slot under `maxConcurrentChildRuns`. Its `abortWithParent` replaces the recorded value, and leaving it out keeps the recorded one. If your run ends between starting a child run and recording it, the next process starts the child run again.
+
 ### Turning tracking off
 
-Recording the child runs costs key-value store writes. If your Actor starts many child runs and doesn't need the features above, turn the tracking off with `Actor.init({ trackChildRuns: false })`. `Actor.childRuns()`, `abortWithParent` and `maxConcurrentChildRuns` then throw.
+Recording the child runs costs key-value store writes. If your Actor starts many child runs and doesn't need the features above, turn the tracking off with `Actor.init({ trackChildRuns: false })`. `Actor.childRuns()`, `abortWithParent`, `maxConcurrentChildRuns` and `runName` then throw.
 
 Once your run records more than 50 child runs, the SDK logs a warning. To mute it, pass `disableExcessiveChildRunWarning: true` to `Actor.init()`.
