@@ -9,7 +9,7 @@ const crawler = new PuppeteerCrawler({
         console.log(`Title of ${request.url}: ${title}`);
 
         await enqueueLinks({
-            pseudoUrls: ['https://www.iana.org/[.*]'],
+            include: [/^https:\/\/www\.iana\.org\/.*$/i],
         });
     },
     maxRequestsPerCrawl: 10,

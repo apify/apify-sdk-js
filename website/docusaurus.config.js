@@ -139,10 +139,6 @@ module.exports = {
                                 'https://crawlee.dev/js/api/core/class/EventManager',
                             KeyValueStore:
                                 'https://crawlee.dev/js/api/core/class/KeyValueStore',
-                            StorageManagerOptions:
-                                'https://crawlee.dev/js/api/core/interface/StorageManagerOptions',
-                            ConfigurationOptions:
-                                'https://crawlee.dev/js/api/core/interface/ConfigurationOptions',
                             RecordOptions:
                                 'https://crawlee.dev/js/api/core/interface/RecordOptions',
                             UseStateOptions:
@@ -159,8 +155,6 @@ module.exports = {
                                 'https://docs.apify.com/api/client/js/reference/interface/RunAbortOptions',
                             TaskCallOptions:
                                 'https://docs.apify.com/api/client/js/reference/interface/TaskCallOptions',
-                            Webhook:
-                                'https://docs.apify.com/api/client/js/reference/interface/Webhook',
                         },
                     },
                 },
