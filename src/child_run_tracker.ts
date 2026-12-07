@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 
 import { KeyValueStore, withDirectStorageAccess } from '@crawlee/core';
@@ -70,8 +71,7 @@ interface ChildRunRequest {
     type: 'actor' | 'task';
     id: string;
     input?: unknown;
-    contentType?: string;
-    options: Pick<ActorStartOptions, 'build' | 'forcePermissionLevel' | 'webhooks'>;
+    options: Pick<ActorStartOptions, 'build' | 'contentType' | 'forcePermissionLevel' | 'webhooks'>;
 }
 
 /** Serializes a JSON value as canonical JSON (RFC 8785), whose keys are sorted by their UTF-16 code units. */
@@ -89,11 +89,17 @@ const canonicalJson = (value: unknown): string => {
  * Hashes the Actor or task, the input and the run options that change which code runs or what it is allowed to do,
  * in the JSON form that `apify-client` sends. An input that is not sent as JSON is left out.
  */
-const checksumRequest = ({ type, id, input, contentType, options }: ChildRunRequest, runName: string) => {
+const checksumRequest = ({ type, id, input, options }: ChildRunRequest, runName: string) => {
+    const { build, contentType, forcePermissionLevel, webhooks } = options;
     const request: Record<string, unknown> = { id, type };
 
-    const isBinary = input instanceof ArrayBuffer || ArrayBuffer.isView(input);
-    if (input != null && !isBinary && (!contentType || contentType.toLowerCase().includes('application/json'))) {
+    // `apify-client` sends an object that is not binary data or a stream as JSON, unless `contentType` says otherwise.
+    const isJson =
+        typeof input === 'object' &&
+        !(input instanceof ArrayBuffer || ArrayBuffer.isView(input)) &&
+        typeof (input as Partial<Readable>).pipe !== 'function' &&
+        (!contentType || contentType.split(';', 1)[0].trim().toLowerCase() === 'application/json');
+    if (input != null && isJson) {
         request.input = input;
     } else if (input != null) {
         log.warning(
@@ -101,11 +107,8 @@ const checksumRequest = ({ type, id, input, contentType, options }: ChildRunRequ
         );
     }
 
-    const { build, forcePermissionLevel, webhooks } = options;
     const checkedOptions = Object.fromEntries(
-        Object.entries({ build, forcePermissionLevel, webhooks: webhooks?.length ? webhooks : undefined }).filter(
-            ([, value]) => value != null,
-        ),
+        Object.entries({ build, forcePermissionLevel, webhooks }).filter(([, value]) => value != null),
     );
     if (Object.keys(checkedOptions).length > 0) request.options = checkedOptions;
 
@@ -185,7 +188,7 @@ export class ChildRunTracker {
         }: { abortWithParent?: boolean; runName?: string; request: ChildRunRequest },
         start: () => Promise<ActorRun>,
     ) {
-        if (runName !== undefined) {
+        if (runName != null) {
             if (!RUN_NAME_PATTERN.test(runName)) {
                 throw new Error(`\`runName\` must consist only of letters, digits, \`_\` and \`-\`, got "${runName}".`);
             }
@@ -199,15 +202,19 @@ export class ChildRunTracker {
         if (!this.enabled) return start();
 
         await this.load();
-        if (runName === undefined) return this.startAndRecord(client, abortWithParent ?? false, start);
+        if (runName == null) return this.startAndRecord(client, abortWithParent, start);
 
         const key = NAME_KEY_PREFIX + runName;
         const checksum = checksumRequest(request, runName);
-        if (!this.nameLocks.has(key)) this.nameLocks.set(key, new ReentrantAsyncLock());
+        let nameLock = this.nameLocks.get(key);
+        if (!nameLock) {
+            nameLock = new ReentrantAsyncLock();
+            this.nameLocks.set(key, nameLock);
+        }
 
-        return this.nameLocks.get(key)!.runExclusive(async () => {
+        return nameLock.runExclusive(async () => {
             const recorded = this.registry.runs[key];
-            if (!recorded) return this.startAndRecord(client, abortWithParent ?? false, start, { key, checksum });
+            if (!recorded) return this.startAndRecord(client, abortWithParent, start, { key, checksum });
 
             if (recorded.checksum !== checksum) {
                 throw new Error(
@@ -219,9 +226,15 @@ export class ChildRunTracker {
             const run = await this.getRecordedRun(client, recorded.runId);
             if (!run) {
                 log.warning(`Child run "${runName}" was not found, starting a new one`, { runId: recorded.runId });
-                return this.startAndRecord(client, abortWithParent ?? false, start, { key, checksum });
+                return this.startAndRecord(client, abortWithParent, start, { key, checksum });
             }
 
+            // Like a start, since the abort may have read the registry already.
+            if (abortWithParent && this.aborting) {
+                throw new Error(
+                    'A child run with `abortWithParent` was not resolved, because this run is being aborted or is exiting.',
+                );
+            }
             if (client !== this.defaultClient) this.clients.set(key, client);
             await this.record(key, {
                 ...recorded,
@@ -238,7 +251,7 @@ export class ChildRunTracker {
      */
     private async startAndRecord(
         client: ApifyClient,
-        abortWithParent: boolean,
+        abortWithParent = false,
         start: () => Promise<ActorRun>,
         named?: { key: string; checksum: string },
     ) {
@@ -472,7 +485,7 @@ export class ChildRunTracker {
     }
 
     /**
-     * Fetches a run recorded under a run name, again and again for about 3 seconds while the API does not find it.
+     * Fetches a run recorded under a run name, retrying {@link NOT_FOUND_RETRIES} times at most while it is not found.
      */
     private async getRecordedRun(client: ApifyClient, runId: string) {
         let run = await client.run(runId).get();

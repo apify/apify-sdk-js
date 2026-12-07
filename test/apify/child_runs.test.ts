@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 
 import { KeyValueStore, MemoryStorageBackend } from '@crawlee/core';
 import type { Actor, InitOptions, PlatformEventManager, StartOptions } from 'apify';
-import type { Run as ActorRun } from 'apify-client';
+import type { ActorInput, Run as ActorRun } from 'apify-client';
 import { ActorClient, ApifyApiError, NotFoundError, RunClient, TaskClient } from 'apify-client';
 import type { MockInstance } from 'vitest';
 import { onTestFinished } from 'vitest';
@@ -858,19 +859,34 @@ describe('child run tracking', () => {
 
         test('the run options that only change the resources of the run are not checked', async () => {
             const { actor } = await newInitializedActor();
-            await actor.start(actId, input, { runName, memory: 1024, timeout: 60, maxTotalChargeUsd: 1, webhooks: [] });
+            await actor.start(actId, input, { runName, memory: 1024, timeout: 60, maxTotalChargeUsd: 1 });
 
             await actor.call(actId, input, { runName, memory: 2048, restartOnError: true, waitSecs: 1 });
 
             expect(startSpy).toBeCalledTimes(1);
         });
 
-        test('an input that is not JSON is not checked, and a warning says so', async () => {
+        test('functions in the input are checked by their source', async () => {
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, { pageFunction: () => 'a' }, { runName });
+
+            expect((await actor.start(actId, { pageFunction: () => 'a' }, { runName })).id).toBe(startedRun.id);
+            await expect(actor.start(actId, { pageFunction: () => 'b' }, { runName })).rejects.toThrow(
+                `The run name "${runName}" was already used`,
+            );
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test.each<[string, (content: string) => ActorInput, string?]>([
+            ['binary data', (content) => Buffer.from(content), 'text/plain'],
+            // Not an `ActorInput`, but `apify-client` sends a stream as it is.
+            ['a stream', (content) => Readable.from([content]) as unknown as ActorInput],
+        ])('an input that is %s is not checked, and a warning says so', async (_, toInput, contentType) => {
             const warningSpy = vitest.spyOn(log, 'warning');
             const { actor } = await newInitializedActor();
-            await actor.start(actId, Buffer.from('a'), { runName, contentType: 'text/plain' });
+            await actor.start(actId, toInput('a'), { runName, contentType });
 
-            await actor.start(actId, Buffer.from('b'), { runName, contentType: 'text/plain' });
+            await actor.start(actId, toInput('b'), { runName, contentType });
 
             expect(startSpy).toBeCalledTimes(1);
             expect(warningSpy).toBeCalledWith(
@@ -922,6 +938,19 @@ describe('child run tracking', () => {
             expect(startSpy).toBeCalledTimes(1);
         });
 
+        test('once the parent is aborting, a call with `abortWithParent` that resolves to a recorded run throws', async () => {
+            const { actor, events } = await newInitializedActor();
+            await actor.start(actId, input, { runName });
+            events.emit(ACTOR_EVENT_NAMES.ABORTING);
+            await events.waitForAllListenersToComplete();
+
+            await expect(actor.start(actId, input, { runName, abortWithParent: true })).rejects.toThrow(
+                /being aborted/,
+            );
+            expect((await getNamedRecord(actor)).abortWithParent).toBe(false);
+            expect((await actor.start(actId, input, { runName })).id).toBe(startedRun.id);
+        });
+
         test('`abortWithParent` overwrites the recorded value of a resolved run, and keeps it when left out', async () => {
             const { actor } = await newInitializedActor();
             const recordedAbortWithParent = async (abortWithParent?: boolean) => {
@@ -966,6 +995,16 @@ describe('child run tracking', () => {
                 expect(startSpy).not.toBeCalled();
             },
         );
+
+        test('a `null` run name is the same as none', async () => {
+            const { actor } = await newInitializedActor();
+            startRuns('a', 'b');
+
+            await actor.start(actId, input, { runName: null as unknown as string });
+            await actor.start(actId, input, { runName: null as unknown as string });
+
+            expect(Object.keys((await getRegistry(actor))!.runs)).toEqual(['run:a', 'run:b']);
+        });
 
         test('a call with a run name throws before init()', async () => {
             await expect(newActor().start(actId, input, { runName })).rejects.toThrow(/starts in `Actor.init\(\)`/);

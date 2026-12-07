@@ -863,7 +863,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
 
         // Like `ActorClient.call()`, but the run is recorded before it is waited for.
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...startOptions } = rest;
-        const request = { type: 'actor', id: actorId, input, contentType: rest.contentType, options: rest } as const;
+        const request = { type: 'actor', id: actorId, input, options: rest } as const;
         const run = await this.#childRunTracker.startChildRun(client, { abortWithParent, runName, request }, async () =>
             client.actor(actorId).start(input, { ...startOptions, runTimeoutSecs, timeoutSecs, signal }),
         );
@@ -931,7 +931,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
         const { token, timeout: _timeout, abortWithParent, runName, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        const request = { type: 'actor', id: actorId, input, contentType: rest.contentType, options: rest } as const;
+        const request = { type: 'actor', id: actorId, input, options: rest } as const;
         return this.#childRunTracker.startChildRun(client, { abortWithParent, runName, request }, async () =>
             client.actor(actorId).start(input, { ...rest, runTimeoutSecs }),
         );
