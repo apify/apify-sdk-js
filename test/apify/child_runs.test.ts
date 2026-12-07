@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 
 import { KeyValueStore, MemoryStorageBackend } from '@crawlee/core';
@@ -7,7 +8,7 @@ import { ActorClient, ApifyApiError, NotFoundError, RunClient, TaskClient } from
 import type { MockInstance } from 'vitest';
 import { onTestFinished } from 'vitest';
 
-import { ACTOR_ENV_VARS, ACTOR_EVENT_NAMES, APIFY_ENV_VARS } from '@apify/consts';
+import { ACTOR_ENV_VARS, ACTOR_EVENT_NAMES, ACTOR_PERMISSION_LEVEL, APIFY_ENV_VARS } from '@apify/consts';
 import log from '@apify/log';
 
 import {
@@ -542,6 +543,7 @@ describe('child run tracking', () => {
         test.each([
             ['`Actor.childRuns()`', async (actor: Actor) => actor.childRuns()],
             ['`abortWithParent`', async (actor: Actor) => actor.start(actId, input, { abortWithParent: true })],
+            ['`runName`', async (actor: Actor) => actor.start(actId, input, { runName: 'scrape-eu' })],
         ])('%s throws', async (feature, use) => {
             const { actor } = await newInitializedActor({ trackChildRuns: false });
 
@@ -751,6 +753,223 @@ describe('child run tracking', () => {
             await vitest.advanceTimersByTimeAsync(1_000);
             await rejected;
             expect(startSpy).toBeCalledTimes(1);
+        });
+    });
+
+    describe('runName', () => {
+        const runName = 'scrape-eu';
+        const nameKey = `name:${runName}`;
+        const getNamedRecord = async (actor: Actor) => (await getRegistry(actor))!.runs[nameKey];
+
+        beforeEach(() => {
+            getSpy.mockImplementation(async function (this: RunClient) {
+                return { ...startedRun, id: this.id! };
+            });
+        });
+
+        test('calls with the same run name resolve to one run, and calls without one start new runs', async () => {
+            const { actor } = await newInitializedActor();
+            startRuns('a', 'b', 'c');
+
+            expect((await actor.start(actId, input)).id).toBe('a');
+            expect((await actor.start(actId, input)).id).toBe('b');
+            expect((await actor.start(actId, input, { runName })).id).toBe('c');
+            expect((await actor.start(actId, input, { runName })).id).toBe('c');
+
+            expect(startSpy).toBeCalledTimes(3);
+        });
+
+        test.each(['start', 'startTask'] as const)('%s() records the run under its run name', async (method) => {
+            const { actor } = await newInitializedActor();
+
+            await actor[method](actId, input, { runName });
+
+            expect(await getRegistry(actor)).toEqual({
+                runs: { [nameKey]: { ...recorded, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) } },
+            });
+        });
+
+        test('the checksum is the SHA-256 digest of the canonical JSON of the Actor, input and run options', async () => {
+            const { actor } = await newInitializedActor();
+
+            await actor.start(actId, { b: [1, 'x'], a: { d: new Date(0), c: null } }, { runName, build: 'beta' });
+
+            const canonical =
+                '{"id":"some-act-id","input":{"a":{"c":null,"d":"1970-01-01T00:00:00.000Z"},"b":[1,"x"]},' +
+                '"options":{"build":"beta"},"type":"actor"}';
+            expect((await getNamedRecord(actor)).checksum).toBe(createHash('sha256').update(canonical).digest('hex'));
+        });
+
+        test('a call resolves to the run recorded by an earlier process, in its current status', async () => {
+            await startInEarlierProcess({ runName });
+            const { actor } = await newInitializedActor();
+            getSpy.mockResolvedValue(finishedRun);
+
+            expect(await actor.start(actId, input, { runName })).toEqual(finishedRun);
+
+            expect(startSpy).toBeCalledTimes(1);
+            expect((await getNamedRecord(actor)).status).toBe('SUCCEEDED');
+        });
+
+        test.each([
+            ['call', 'start', () => startSpy],
+            ['callTask', 'startTask', () => taskStartSpy],
+        ] as const)('%s() waits for the recorded run and streams its log', async (method, startMethod, spy) => {
+            const { actor } = await newInitializedActor();
+            await actor[startMethod](actId, input, { runName });
+
+            expect(await actor[method](actId, input, { runName, waitSecs: 10 })).toEqual(finishedRun);
+
+            expect(spy()).toBeCalledTimes(1);
+            expect(getStreamedLogSpy).toBeCalledTimes(1);
+            expect(waitForFinishSpy).toBeCalledWith({ waitSecs: 10, timeoutSecs: 'noTimeout' });
+            expect((await getNamedRecord(actor)).status).toBe('SUCCEEDED');
+        });
+
+        test.each([
+            ['Actor', async (actor: Actor) => actor.start('other-act-id', input, { runName })],
+            ['task', async (actor: Actor) => actor.startTask(actId, input, { runName })],
+            ['input', async (actor: Actor) => actor.start(actId, { foo: 'baz' }, { runName })],
+            ['build', async (actor: Actor) => actor.start(actId, input, { runName, build: 'beta' })],
+            [
+                'forcePermissionLevel',
+                async (actor: Actor) =>
+                    actor.start(actId, input, {
+                        runName,
+                        forcePermissionLevel: ACTOR_PERMISSION_LEVEL.FULL_PERMISSIONS,
+                    }),
+            ],
+            [
+                'webhooks',
+                async (actor: Actor) =>
+                    actor.start(actId, input, {
+                        runName,
+                        webhooks: [{ eventTypes: ['ACTOR.RUN.SUCCEEDED'], requestUrl: 'https://example.com' }],
+                    }),
+            ],
+        ])('a call with the run name of a run with a different %s throws, and nothing starts', async (_, use) => {
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, input, { runName });
+
+            await expect(use(actor)).rejects.toThrow(`The run name "${runName}" was already used`);
+            expect(startSpy).toBeCalledTimes(1);
+            expect(taskStartSpy).not.toBeCalled();
+        });
+
+        test('the run options that only change the resources of the run are not checked', async () => {
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, input, { runName, memory: 1024, timeout: 60, maxTotalChargeUsd: 1, webhooks: [] });
+
+            await actor.call(actId, input, { runName, memory: 2048, restartOnError: true, waitSecs: 1 });
+
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('an input that is not JSON is not checked, and a warning says so', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, Buffer.from('a'), { runName, contentType: 'text/plain' });
+
+            await actor.start(actId, Buffer.from('b'), { runName, contentType: 'text/plain' });
+
+            expect(startSpy).toBeCalledTimes(1);
+            expect(warningSpy).toBeCalledWith(
+                `The input of child run "${runName}" is not JSON, so it could not be checked against the recorded run.`,
+            );
+        });
+
+        test('a recorded run that is not found for about 3 seconds is replaced by a new one', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            await startInEarlierProcess({ runName });
+            const { actor } = await newInitializedActor();
+            getSpy.mockResolvedValue(undefined);
+            startRuns('new');
+            vitest.useFakeTimers({ toFake: ['setTimeout'] });
+            onTestFinished(() => {
+                vitest.useRealTimers();
+            });
+
+            const started = actor.start(actId, input, { runName });
+            await vitest.advanceTimersByTimeAsync(2_500);
+            expect(startSpy).toBeCalledTimes(1);
+            await vitest.advanceTimersByTimeAsync(1_000);
+
+            expect((await started).id).toBe('new');
+            expect(warningSpy).toBeCalledWith(expect.stringContaining('was not found'), { runId: startedRun.id });
+            expect(await getRegistry(actor)).toEqual({
+                runs: { [nameKey]: { ...recorded, runId: 'new', checksum: expect.any(String) } },
+            });
+        });
+
+        test('a recorded run that is found again within 3 seconds is resolved', async () => {
+            await startInEarlierProcess({ runName });
+            const { actor } = await newInitializedActor();
+            getSpy.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
+
+            expect((await actor.start(actId, input, { runName })).id).toBe(startedRun.id);
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('concurrent calls with the same run name start one run', async () => {
+            const { actor } = await newInitializedActor();
+            const { startCalled, finishStart } = holdStart();
+
+            const calls = [actor.start(actId, input, { runName }), actor.call(actId, input, { runName })];
+            await startCalled;
+            finishStart();
+
+            expect((await Promise.all(calls)).map(({ id }) => id)).toEqual([startedRun.id, startedRun.id]);
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('`abortWithParent` overwrites the recorded value of a resolved run, and keeps it when left out', async () => {
+            const { actor } = await newInitializedActor();
+            const recordedAbortWithParent = async (abortWithParent?: boolean) => {
+                await actor.start(actId, input, { runName, abortWithParent });
+                return (await getNamedRecord(actor)).abortWithParent;
+            };
+
+            expect(await recordedAbortWithParent()).toBe(false);
+            expect(await recordedAbortWithParent(true)).toBe(true);
+            expect(await recordedAbortWithParent()).toBe(true);
+            expect(await recordedAbortWithParent(false)).toBe(false);
+        });
+
+        test('a call that resolves to a recorded run does not wait for a concurrency slot', async () => {
+            const { actor } = await newInitializedActor({ maxConcurrentChildRuns: 1 });
+            await actor.start(actId, input, { runName });
+
+            expect((await actor.start(actId, input, { runName })).id).toBe(startedRun.id);
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('childRuns() returns the run name of each run', async () => {
+            const { actor } = await newInitializedActor();
+            startRuns('named', 'unnamed');
+            await actor.start(actId, input, { runName });
+            await actor.start(actId, input);
+
+            expect((await actor.childRuns()).map((c) => [c.id, c.runName])).toEqual([
+                ['named', runName],
+                ['unnamed', undefined],
+            ]);
+        });
+
+        test.each(['', 'scrape.eu', 'scrape eu', 'scrape/eu', 'scrape:eu', 'scrape-éu'])(
+            'the run name %j throws',
+            async (invalidName) => {
+                const { actor } = await newInitializedActor();
+
+                await expect(actor.start(actId, input, { runName: invalidName })).rejects.toThrow(
+                    '`runName` must consist only of',
+                );
+                expect(startSpy).not.toBeCalled();
+            },
+        );
+
+        test('a call with a run name throws before init()', async () => {
+            await expect(newActor().start(actId, input, { runName })).rejects.toThrow(/starts in `Actor.init\(\)`/);
+            expect(startSpy).not.toBeCalled();
         });
     });
 });

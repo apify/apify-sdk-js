@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { KeyValueStore, withDirectStorageAccess } from '@crawlee/core';
-import type { Run as ActorRun } from 'apify-client';
+import type { ActorStartOptions, Run as ActorRun } from 'apify-client';
 import { ApifyApiError, NotFoundError } from 'apify-client';
 import { z } from 'zod';
 
@@ -15,6 +16,8 @@ import type { ApifyClient } from './index.js';
 
 const CHILD_RUNS_KVS_KEY = 'APIFY_ACTOR_CHILD_RUNS';
 const RUN_KEY_PREFIX = 'run:';
+const NAME_KEY_PREFIX = 'name:';
+const RUN_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
 // Members this SDK does not know, e.g. written by a newer SDK before a metamorph, are kept.
 const registrySchema = z.looseObject({
@@ -25,6 +28,8 @@ const registrySchema = z.looseObject({
             /** Last status observed by this run. It can be out of date. */
             status: z.string(),
             abortWithParent: z.boolean(),
+            /** Identifies the Actor or task, input and run options of a run recorded under a run name. */
+            checksum: z.string().optional(),
         }),
     ),
 });
@@ -55,6 +60,63 @@ const STATUS_MAX_AGE_MILLIS = 10_000;
 const CONCURRENCY_POLL_INTERVAL_MILLIS = 1_000;
 
 /**
+ * How many times a run recorded under a run name that the API does not find is fetched again, about 3 seconds in all,
+ * before a new run replaces it. A run started moments ago may not be on every API replica yet.
+ */
+const NOT_FOUND_RETRIES = 12;
+const NOT_FOUND_RETRY_INTERVAL_MILLIS = 250;
+
+interface ChildRunRequest {
+    type: 'actor' | 'task';
+    id: string;
+    input?: unknown;
+    contentType?: string;
+    options: Pick<ActorStartOptions, 'build' | 'forcePermissionLevel' | 'webhooks'>;
+}
+
+/** Serializes a JSON value as canonical JSON (RFC 8785), whose keys are sorted by their UTF-16 code units. */
+const canonicalJson = (value: unknown): string => {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+    if (value === null || typeof value !== 'object') return JSON.stringify(value);
+
+    const members = Object.keys(value)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`);
+    return `{${members.join(',')}}`;
+};
+
+/**
+ * Hashes the Actor or task, the input and the run options that change which code runs or what it is allowed to do,
+ * in the JSON form that `apify-client` sends. An input that is not sent as JSON is left out.
+ */
+const checksumRequest = ({ type, id, input, contentType, options }: ChildRunRequest, runName: string) => {
+    const request: Record<string, unknown> = { id, type };
+
+    const isBinary = input instanceof ArrayBuffer || ArrayBuffer.isView(input);
+    if (input != null && !isBinary && (!contentType || contentType.toLowerCase().includes('application/json'))) {
+        request.input = input;
+    } else if (input != null) {
+        log.warning(
+            `The input of child run "${runName}" is not JSON, so it could not be checked against the recorded run.`,
+        );
+    }
+
+    const { build, forcePermissionLevel, webhooks } = options;
+    const checkedOptions = Object.fromEntries(
+        Object.entries({ build, forcePermissionLevel, webhooks: webhooks?.length ? webhooks : undefined }).filter(
+            ([, value]) => value != null,
+        ),
+    );
+    if (Object.keys(checkedOptions).length > 0) request.options = checkedOptions;
+
+    // `apify-client` sends the functions in an Actor input as their source.
+    const sentJson = JSON.parse(
+        JSON.stringify(request, (_key, value) => (typeof value === 'function' ? value.toString() : value)),
+    );
+    return createHash('sha256').update(canonicalJson(sentJson)).digest('hex');
+};
+
+/**
  * Records every child run of this run in the default key-value store, so that it can be listed, aborted together with
  * this run and counted against the concurrency limit, also after a migration, reboot or resurrection of this run.
  */
@@ -79,6 +141,8 @@ export class ChildRunTracker {
     /** Start requests that have not returned yet, which the concurrency limit counts. */
     private pendingStartRequests = 0;
     private admissionLock = new ReentrantAsyncLock();
+    /** Makes the calls with the same run name wait for each other. */
+    private nameLocks = new Map<string, ReentrantAsyncLock>();
     /** Set once this run starts aborting its child runs, after which no run with `abortWithParent` is started. */
     private aborting?: Promise<void>;
 
@@ -110,9 +174,23 @@ export class ChildRunTracker {
 
     /**
      * Starts a child run using `start`, and records it before returning it. Waits for a slot first, if the concurrency
-     * limit is set.
+     * limit is set. With `runName`, returns the run recorded under the name instead, if there is one.
      */
-    async startChildRun(client: ApifyClient, abortWithParent: boolean, start: () => Promise<ActorRun>) {
+    async startChildRun(
+        client: ApifyClient,
+        {
+            abortWithParent,
+            runName,
+            request,
+        }: { abortWithParent?: boolean; runName?: string; request: ChildRunRequest },
+        start: () => Promise<ActorRun>,
+    ) {
+        if (runName !== undefined) {
+            if (!RUN_NAME_PATTERN.test(runName)) {
+                throw new Error(`\`runName\` must consist only of letters, digits, \`_\` and \`-\`, got "${runName}".`);
+            }
+            this.assertEnabled('`runName`');
+        }
         if (abortWithParent) this.assertEnabled('`abortWithParent`');
         // A later process would abort the run with the default client.
         if (abortWithParent && client !== this.defaultClient) {
@@ -121,7 +199,49 @@ export class ChildRunTracker {
         if (!this.enabled) return start();
 
         await this.load();
+        if (runName === undefined) return this.startAndRecord(client, abortWithParent ?? false, start);
 
+        const key = NAME_KEY_PREFIX + runName;
+        const checksum = checksumRequest(request, runName);
+        if (!this.nameLocks.has(key)) this.nameLocks.set(key, new ReentrantAsyncLock());
+
+        return this.nameLocks.get(key)!.runExclusive(async () => {
+            const recorded = this.registry.runs[key];
+            if (!recorded) return this.startAndRecord(client, abortWithParent ?? false, start, { key, checksum });
+
+            if (recorded.checksum !== checksum) {
+                throw new Error(
+                    `The run name "${runName}" was already used for a different Actor, task, input or run options. ` +
+                        'Use a unique `runName` for each child run.',
+                );
+            }
+
+            const run = await this.getRecordedRun(client, recorded.runId);
+            if (!run) {
+                log.warning(`Child run "${runName}" was not found, starting a new one`, { runId: recorded.runId });
+                return this.startAndRecord(client, abortWithParent ?? false, start, { key, checksum });
+            }
+
+            if (client !== this.defaultClient) this.clients.set(key, client);
+            await this.record(key, {
+                ...recorded,
+                status: run.status,
+                abortWithParent: abortWithParent ?? recorded.abortWithParent,
+            });
+            return run;
+        });
+    }
+
+    /**
+     * Starts a child run using `start` once the concurrency limit admits it, and records it under `named.key`, or
+     * under its run ID.
+     */
+    private async startAndRecord(
+        client: ApifyClient,
+        abortWithParent: boolean,
+        start: () => Promise<ActorRun>,
+        named?: { key: string; checksum: string },
+    ) {
         // One start at a time is admitted, so that it is counted before the next one checks the limit.
         const { starting } = await this.admissionLock.runExclusive(async () => {
             await this.waitForSlot();
@@ -140,9 +260,14 @@ export class ChildRunTracker {
                     // The run is recorded right after this, so it never counts twice or not at all.
                     this.pendingStartRequests--;
                 }
-                const key = RUN_KEY_PREFIX + run.id;
+                const key = named?.key ?? RUN_KEY_PREFIX + run.id;
                 if (client !== this.defaultClient) this.clients.set(key, client);
-                await this.record(key, { runId: run.id, status: run.status, abortWithParent });
+                await this.record(key, {
+                    runId: run.id,
+                    status: run.status,
+                    abortWithParent,
+                    ...(named && { checksum: named.checksum }),
+                });
                 return run;
             })();
             this.startsInFlight.add(started);
@@ -162,9 +287,9 @@ export class ChildRunTracker {
     async update(run: ActorRun) {
         if (!this.enabled) return;
 
-        const key = RUN_KEY_PREFIX + run.id;
-        const recorded = (await this.load()).runs[key];
-        if (recorded) await this.record(key, { ...recorded, status: run.status });
+        const { runs } = await this.load();
+        const key = Object.keys(runs).find((recordKey) => runs[recordKey].runId === run.id);
+        if (key) await this.record(key, { ...runs[key], status: run.status });
     }
 
     /**
@@ -179,9 +304,12 @@ export class ChildRunTracker {
 
         return Object.entries(runs).map(
             ([key, { runId, abortWithParent }]) =>
-                Object.defineProperty(this.clientFor(key).run(runId), 'abortWithParent', {
-                    value: abortWithParent,
-                    enumerable: true,
+                Object.defineProperties(this.clientFor(key).run(runId), {
+                    runName: {
+                        value: key.startsWith(NAME_KEY_PREFIX) ? key.slice(NAME_KEY_PREFIX.length) : undefined,
+                        enumerable: true,
+                    },
+                    abortWithParent: { value: abortWithParent, enumerable: true },
                 }) as ChildRunClient,
         );
     }
@@ -341,6 +469,20 @@ export class ChildRunTracker {
 
     private clientFor(key: string) {
         return this.clients.get(key) ?? this.defaultClient;
+    }
+
+    /**
+     * Fetches a run recorded under a run name, again and again for about 3 seconds while the API does not find it.
+     */
+    private async getRecordedRun(client: ApifyClient, runId: string) {
+        let run = await client.run(runId).get();
+        for (let retry = 0; !run && retry < NOT_FOUND_RETRIES; retry++) {
+            await new Promise((resolve) => {
+                setTimeout(resolve, NOT_FOUND_RETRY_INTERVAL_MILLIS);
+            });
+            run = await client.run(runId).get();
+        }
+        return run;
     }
 
     /**
