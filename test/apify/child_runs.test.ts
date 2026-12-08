@@ -866,6 +866,32 @@ describe('child run tracking', () => {
             expect(startSpy).toBeCalledTimes(1);
         });
 
+        test('an empty list of webhooks and the `null` fields of a webhook are not checked', async () => {
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, input, { runName, webhooks: [] });
+            await actor.start(actId, input, { runName });
+
+            const webhook = { eventTypes: ['ACTOR.RUN.SUCCEEDED' as const], requestUrl: 'https://example.com' };
+            await actor.start(actId, input, { runName: 'with-webhook', webhooks: [webhook] });
+            await actor.start(actId, input, {
+                runName: 'with-webhook',
+                webhooks: [{ ...webhook, payloadTemplate: null as unknown as string }],
+            });
+
+            expect(startSpy).toBeCalledTimes(2);
+        });
+
+        test('a `null` input is not checked, like no input', async () => {
+            const warningSpy = vitest.spyOn(log, 'warning');
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, undefined, { runName });
+
+            await actor.start(actId, null as unknown as ActorInput, { runName });
+
+            expect(startSpy).toBeCalledTimes(1);
+            expect(warningSpy).not.toBeCalled();
+        });
+
         test('functions in the input are checked by their source', async () => {
             const { actor } = await newInitializedActor();
             await actor.start(actId, { pageFunction: () => 'a' }, { runName });
@@ -938,7 +964,7 @@ describe('child run tracking', () => {
             expect(startSpy).toBeCalledTimes(1);
         });
 
-        test('once the parent is aborting, a call with `abortWithParent` that resolves to a recorded run throws', async () => {
+        test('once the parent is aborting, a call with `abortWithParent` that marks an active recorded run throws', async () => {
             const { actor, events } = await newInitializedActor();
             await actor.start(actId, input, { runName });
             events.emit(ACTOR_EVENT_NAMES.ABORTING);
@@ -949,6 +975,8 @@ describe('child run tracking', () => {
             );
             expect((await getNamedRecord(actor)).abortWithParent).toBe(false);
             expect((await actor.start(actId, input, { runName })).id).toBe(startedRun.id);
+            getSpy.mockResolvedValue(finishedRun);
+            expect(await actor.start(actId, input, { runName, abortWithParent: true })).toEqual(finishedRun);
         });
 
         test('`abortWithParent` overwrites the recorded value of a resolved run, and keeps it when left out', async () => {
@@ -970,6 +998,17 @@ describe('child run tracking', () => {
 
             expect((await actor.start(actId, input, { runName })).id).toBe(startedRun.id);
             expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('childRuns() lists a run with the client of the last call that returned it', async () => {
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, input, { runName });
+
+            await actor.start(actId, input, { runName, token: 'custom-token' });
+            expect((await actor.childRuns())[0].apifyClient.token).toBe('custom-token');
+
+            await actor.start(actId, input, { runName });
+            expect((await actor.childRuns())[0].apifyClient).toBe(actor.apifyClient);
         });
 
         test('childRuns() returns the run name of each run', async () => {

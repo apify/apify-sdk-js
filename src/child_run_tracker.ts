@@ -85,6 +85,9 @@ const canonicalJson = (value: unknown): string => {
     return `{${members.join(',')}}`;
 };
 
+const withoutNullFields = (object: object) =>
+    Object.fromEntries(Object.entries(object).filter(([, value]) => value != null));
+
 /**
  * Hashes the Actor or task, the input and the run options that change which code runs or what it is allowed to do,
  * in the JSON form that `apify-client` sends. An input that is not sent as JSON is left out.
@@ -95,11 +98,12 @@ const checksumRequest = ({ type, id, input, options }: ChildRunRequest, runName:
 
     // `apify-client` sends an object that is not binary data or a stream as JSON, unless `contentType` says otherwise.
     const isJson =
+        input != null &&
         typeof input === 'object' &&
         !(input instanceof ArrayBuffer || ArrayBuffer.isView(input)) &&
         typeof (input as Partial<Readable>).pipe !== 'function' &&
         (!contentType || contentType.split(';', 1)[0].trim().toLowerCase() === 'application/json');
-    if (input != null && isJson) {
+    if (isJson) {
         request.input = input;
     } else if (input != null) {
         log.warning(
@@ -107,9 +111,12 @@ const checksumRequest = ({ type, id, input, options }: ChildRunRequest, runName:
         );
     }
 
-    const checkedOptions = Object.fromEntries(
-        Object.entries({ build, forcePermissionLevel, webhooks }).filter(([, value]) => value != null),
-    );
+    // An empty list of webhooks and the `null` fields of a webhook are left out, as in the Python SDK.
+    const checkedOptions = withoutNullFields({
+        build,
+        forcePermissionLevel,
+        webhooks: webhooks?.length ? webhooks.map(withoutNullFields) : undefined,
+    });
     if (Object.keys(checkedOptions).length > 0) request.options = checkedOptions;
 
     // `apify-client` sends the functions in an Actor input as their source.
@@ -135,7 +142,7 @@ export class ChildRunTracker {
     private lastWrite: Promise<void> = Promise.resolve();
     /** A write that is queued and not started yet, which the changes made in the meantime join. */
     private queuedWrite?: Promise<void>;
-    /** Client each run was started with in this process, if it is not the default one. */
+    /** Client each run was last started or returned with in this process. */
     private clients = new Map<string, ApifyClient>();
     /** When the status of each record was last returned by the API, in this process. */
     private observedAt = new Map<string, number>();
@@ -229,13 +236,15 @@ export class ChildRunTracker {
                 return this.startAndRecord(client, abortWithParent, start, { key, checksum });
             }
 
-            // Like a start, since the abort may have read the registry already.
-            if (abortWithParent && this.aborting) {
+            // A run marked only now could be missed by an abort that has read the registry already. A finished run
+            // needs no abort.
+            const marksRun = abortWithParent && !recorded.abortWithParent && ACTIVE_STATUSES.includes(run.status);
+            if (marksRun && this.aborting) {
                 throw new Error(
-                    'A child run with `abortWithParent` was not resolved, because this run is being aborted or is exiting.',
+                    'A child run with `abortWithParent` was not returned, because this run is being aborted or is exiting.',
                 );
             }
-            if (client !== this.defaultClient) this.clients.set(key, client);
+            this.clients.set(key, client);
             await this.record(key, {
                 ...recorded,
                 status: run.status,
@@ -274,7 +283,7 @@ export class ChildRunTracker {
                     this.pendingStartRequests--;
                 }
                 const key = named?.key ?? RUN_KEY_PREFIX + run.id;
-                if (client !== this.defaultClient) this.clients.set(key, client);
+                this.clients.set(key, client);
                 await this.record(key, {
                     runId: run.id,
                     status: run.status,
@@ -306,8 +315,8 @@ export class ChildRunTracker {
     }
 
     /**
-     * Returns a client for every recorded run, in recording order. The client is the one the run was started with in
-     * this process, or the default one (e.g. for a run recorded before a migration).
+     * Returns a client for every recorded run, in recording order. The client is the one the run was last started or
+     * returned with in this process, or the default one (e.g. for a run recorded before a migration).
      */
     async getRunClients(): Promise<ChildRunClient[]> {
         // Nothing is recorded before `Actor.init()`, whose missing call `Actor.childRuns()` warns about.
