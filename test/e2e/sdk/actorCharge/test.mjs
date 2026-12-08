@@ -58,7 +58,7 @@ test('charge limit', async () => {
 
     // The Actor tries to charge 4 events and the limit allows 2. The SDK sends all 4 and the platform records them,
     // while billing only up to the limit. The billed counts can't be checked here, because the test account owns the
-    // Actor and runs of their own Actors are never billed.
+    // Actor, and the platform never bills an Actor's owner for its runs.
     assert.deepEqual(run.chargedEventCounts, { foobar: 4 });
 });
 

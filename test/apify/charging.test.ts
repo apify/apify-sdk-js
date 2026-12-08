@@ -248,7 +248,7 @@ describe('ChargingManager', () => {
 
             const result = await Actor.pushData([{ a: 1 }, { b: 2 }, { c: 3 }], 'my-event');
 
-            // Budget is fully depleted → pushData pushes 1 item, which doesn't fit within the budget
+            // Budget is fully depleted, so pushData pushes 1 item, which doesn't fit within the budget
             expect(result).toBeDefined();
             expect(result!.chargedCount).toBe(0);
             expect(result!.eventChargeLimitReached).toBe(true);
@@ -909,7 +909,7 @@ describe('ChargingManager', () => {
 
             // Without the charge lock all four pushes reserve against the same untouched budget and
             // 8 items land. Serialized, they get 2 + 2 + 1 + 0: the third push finds the budget spent
-            // and pushes a single item so that the platform detects it, the fourth is already over budget.
+            // and pushes a single item so that the platform detects it. The fourth is already over budget.
             await Promise.all(Array.from({ length: 4 }, async () => Actor.pushData([{ a: 1 }, { b: 2 }])));
 
             const dataset = await Actor.openDataset();
@@ -1072,8 +1072,8 @@ describe('ChargingManager', () => {
                 charge: chargeSpy,
             } as any);
 
-            // Try to charge - the budget doesn't allow another event, so none is reported as charged,
-            // but the platform receives the charge, so it detects the exhausted budget and terminates the run
+            // The budget doesn't allow another event, so none is reported as charged. The platform still
+            // receives the charge, so it detects the exhausted budget and terminates the run
             const chargeResult = await Actor.charge({
                 eventName: 'event',
                 count: 1,

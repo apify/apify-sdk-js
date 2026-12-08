@@ -85,7 +85,7 @@ export interface ChargeResult {
     eventChargeLimitReached: boolean;
 
     /**
-     * The number of the charged events that fit within the remaining budget.
+     * The number of charged events that fit within the remaining budget.
      *
      * This may be less than the requested count if charging the full amount would exceed
      * the maximum total charge limit (`maxTotalChargeUsd`).
