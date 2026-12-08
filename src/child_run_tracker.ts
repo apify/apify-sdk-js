@@ -164,8 +164,8 @@ export class ChildRunTracker {
     /** Start requests that have not returned yet, which the concurrency limit counts. */
     private pendingStartRequests = 0;
     private admissionLock = new ReentrantAsyncLock();
-    /** Makes the calls with the same run name wait for each other. */
-    private nameLocks = new Map<string, ReentrantAsyncLock>();
+    /** Makes the calls with the same run name wait for each other. `calls` counts those holding or waiting for it. */
+    private nameLocks = new Map<string, { lock: ReentrantAsyncLock; calls: number }>();
     /** Set once this run starts aborting its child runs, after which no run with `abortWithParent` is started. */
     private aborting?: Promise<void>;
 
@@ -226,13 +226,7 @@ export class ChildRunTracker {
 
         const key = NAME_KEY_PREFIX + runName;
         const checksum = checksumRequest(request, runName);
-        let nameLock = this.nameLocks.get(key);
-        if (!nameLock) {
-            nameLock = new ReentrantAsyncLock();
-            this.nameLocks.set(key, nameLock);
-        }
-
-        return nameLock.runExclusive(async () => {
+        return this.withNameLock(key, async () => {
             const recorded = this.registry.runs[key];
             if (!recorded) return this.startAndRecord(client, abortWithParent, start, { key, checksum });
 
@@ -500,6 +494,22 @@ export class ChildRunTracker {
             }),
         );
         return active.filter(Boolean).length;
+    }
+
+    /**
+     * Runs `fn` while holding the lock of the run name under `key`. The lock is dropped once no call holds it or waits
+     * for it.
+     */
+    private async withNameLock<T>(key: string, fn: () => Promise<T>) {
+        const nameLock = this.nameLocks.get(key) ?? { lock: new ReentrantAsyncLock(), calls: 0 };
+        this.nameLocks.set(key, nameLock);
+        nameLock.calls++;
+        try {
+            return await nameLock.lock.runExclusive(fn);
+        } finally {
+            nameLock.calls--;
+            if (nameLock.calls === 0) this.nameLocks.delete(key);
+        }
     }
 
     private clientFor(key: string) {

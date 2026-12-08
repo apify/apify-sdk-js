@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 
-import { KeyValueStore, MemoryStorageBackend } from '@crawlee/core';
+import { bindMethodsToServiceLocator, KeyValueStore, MemoryStorageBackend, ServiceLocator } from '@crawlee/core';
 import type { Actor, InitOptions, PlatformEventManager, StartOptions } from 'apify';
+import { Configuration } from 'apify';
 import type { ActorInput, Run as ActorRun } from 'apify-client';
-import { ActorClient, ApifyApiError, NotFoundError, RunClient, TaskClient } from 'apify-client';
+import { ActorClient, ApifyApiError, ApifyClient, NotFoundError, RunClient, TaskClient } from 'apify-client';
 import type { MockInstance } from 'vitest';
 import { onTestFinished } from 'vitest';
 
@@ -14,6 +15,7 @@ import log from '@apify/log';
 
 import {
     ABORT_WITH_PARENT_TIMEOUT_MILLIS,
+    ChildRunTracker,
     EXCESSIVE_CHILD_RUNS_THRESHOLD,
     STARTS_IN_FLIGHT_TIMEOUT_MILLIS,
 } from '../../src/child_run_tracker.js';
@@ -1013,6 +1015,20 @@ describe('child run tracking', () => {
             expect((await actor.start(actId, input, { runName })).id).toBe(startedRun.id);
             getSpy.mockResolvedValue(finishedRun);
             expect(await actor.start(actId, input, { runName, abortWithParent: true })).toEqual(finishedRun);
+        });
+
+        test('the lock of a run name is dropped once no call holds it or waits for it', async () => {
+            const client = new ApifyClient();
+            const tracker = new ChildRunTracker(client);
+            bindMethodsToServiceLocator(new ServiceLocator(new Configuration(), storage), tracker);
+            tracker.configure({});
+            const request = { type: 'actor', id: actId, input, options: {} } as const;
+            const startChildRun = async () =>
+                tracker.startChildRun(client, { runName, request }, async () => startedRun);
+
+            await Promise.all([startChildRun(), startChildRun()]);
+
+            expect(tracker['nameLocks'].size).toBe(0);
         });
 
         test('`abortWithParent` overwrites the recorded value of a resolved run, and keeps it when left out', async () => {
