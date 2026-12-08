@@ -143,10 +143,11 @@ export class ApifyStorageBackend implements StorageBackend {
         // Lets `Dataset.open(idOrName)` and friends resolve a string to an id first (when one
         // exists on the platform) and fall back to a name otherwise; without this, crawlee would
         // treat every string as a name and silently create a new storage named like the passed id.
-        // Apify's `GET /v2/{kind}/{idOrName}` matches by either id or name;
-        // confirm it was an *id* match so crawlee can fall through to `{ name }`.
+        // Apify's `GET /v2/{kind}/{idOrName}` matches by id, by name, or by a fully qualified
+        // `username/name`; only a plain name match falls through to `{ name }`, as `getOrCreate`
+        // rejects the fully qualified one.
         const info = await this.resourceClient(id, type).get();
-        return info?.id === id;
+        return info !== undefined && info.name !== id;
     }
 
     async createDatasetBackend(options?: StorageIdentifier): Promise<DatasetBackend> {
