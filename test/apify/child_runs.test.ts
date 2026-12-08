@@ -881,6 +881,21 @@ describe('child run tracking', () => {
             expect(startSpy).toBeCalledTimes(2);
         });
 
+        test.each<[string, ActorInput]>([
+            ['binary', Buffer.from('{"q":1}')],
+            ['string', '{"q":1}' as unknown as ActorInput],
+        ])('a %s input with a JSON content type is checked as the JSON it holds', async (_, jsonInput) => {
+            const { actor } = await newInitializedActor();
+            await actor.start(actId, { q: 1 }, { runName });
+
+            await actor.start(actId, jsonInput, { runName, contentType: 'application/json; charset=utf-8' });
+            await expect(
+                actor.start(actId, Buffer.from('{"q":2}'), { runName, contentType: 'application/json' }),
+            ).rejects.toThrow(`The run name "${runName}" was already used`);
+
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
         test('a `null` input is not checked, like no input', async () => {
             const warningSpy = vitest.spyOn(log, 'warning');
             const { actor } = await newInitializedActor();
@@ -905,6 +920,8 @@ describe('child run tracking', () => {
 
         test.each<[string, (content: string) => ActorInput, string?]>([
             ['binary data', (content) => Buffer.from(content), 'text/plain'],
+            ['binary data without a content type', (content) => Buffer.from(JSON.stringify({ content }))],
+            ['binary data that is not valid JSON', (content) => Buffer.from(content), 'application/json'],
             // Not an `ActorInput`, but `apify-client` sends a stream as it is.
             ['a stream', (content) => Readable.from([content]) as unknown as ActorInput],
         ])('an input that is %s is not checked, and a warning says so', async (_, toInput, contentType) => {
@@ -941,6 +958,25 @@ describe('child run tracking', () => {
             expect(await getRegistry(actor)).toEqual({
                 runs: { [nameKey]: { ...recorded, runId: 'new', checksum: expect.any(String) } },
             });
+        });
+
+        test('a call stops looking for a recorded run that is not found once its signal is aborted', async () => {
+            await startInEarlierProcess({ runName });
+            const { actor } = await newInitializedActor();
+            getSpy.mockResolvedValue(undefined);
+            vitest.useFakeTimers({ toFake: ['setTimeout'] });
+            onTestFinished(() => {
+                vitest.useRealTimers();
+            });
+            const controller = new AbortController();
+
+            const started = actor.start(actId, input, { runName, signal: controller.signal });
+            const rejected = expect(started).rejects.toThrow('stopped');
+            await vitest.advanceTimersByTimeAsync(500);
+            controller.abort(new Error('stopped'));
+
+            await rejected;
+            expect(startSpy).toBeCalledTimes(1);
         });
 
         test('a recorded run that is found again within 3 seconds is resolved', async () => {
@@ -1023,13 +1059,13 @@ describe('child run tracking', () => {
             ]);
         });
 
-        test.each(['', 'scrape.eu', 'scrape eu', 'scrape/eu', 'scrape:eu', 'scrape-éu'])(
+        test.each(['', 'scrape.eu', 'scrape eu', 'scrape/eu', 'scrape:eu', 'scrape-éu', 'a'.repeat(64)])(
             'the run name %j throws',
             async (invalidName) => {
                 const { actor } = await newInitializedActor();
 
                 await expect(actor.start(actId, input, { runName: invalidName })).rejects.toThrow(
-                    '`runName` must consist only of',
+                    '`runName` must have 1 to 63 letters',
                 );
                 expect(startSpy).not.toBeCalled();
             },

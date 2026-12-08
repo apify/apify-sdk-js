@@ -18,7 +18,7 @@ import type { ApifyClient } from './index.js';
 const CHILD_RUNS_KVS_KEY = 'APIFY_ACTOR_CHILD_RUNS';
 const RUN_KEY_PREFIX = 'run:';
 const NAME_KEY_PREFIX = 'name:';
-const RUN_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const RUN_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,63}$/;
 
 // Members this SDK does not know, e.g. written by a newer SDK before a metamorph, are kept.
 const registrySchema = z.looseObject({
@@ -71,7 +71,7 @@ interface ChildRunRequest {
     type: 'actor' | 'task';
     id: string;
     input?: unknown;
-    options: Pick<ActorStartOptions, 'build' | 'contentType' | 'forcePermissionLevel' | 'webhooks'>;
+    options: Pick<ActorStartOptions, 'build' | 'contentType' | 'forcePermissionLevel' | 'webhooks' | 'signal'>;
 }
 
 /** Serializes a JSON value as canonical JSON (RFC 8785), whose keys are sorted by their UTF-16 code units. */
@@ -89,6 +89,25 @@ const withoutNullFields = (object: object) =>
     Object.fromEntries(Object.entries(object).filter(([, value]) => value != null));
 
 /**
+ * Returns the JSON document that `apify-client` sends for `input`, or `undefined` if it does not send it as JSON. As in
+ * the Python SDK, a string or binary input counts as JSON only under a JSON content type.
+ */
+const toJsonInput = (input: {}, contentType: string | undefined): { json: unknown } | undefined => {
+    if (contentType && !contentType.toLowerCase().includes('application/json')) return undefined;
+    if (typeof (input as Partial<Readable>).pipe === 'function') return undefined;
+    if (typeof input === 'string' || input instanceof ArrayBuffer || ArrayBuffer.isView(input)) {
+        // The client sends a string or binary input as it is.
+        if (!contentType) return undefined;
+        try {
+            return { json: JSON.parse(typeof input === 'string' ? input : new TextDecoder().decode(input)) };
+        } catch {
+            return undefined;
+        }
+    }
+    return { json: input };
+};
+
+/**
  * Hashes the Actor or task, the input and the run options that change which code runs or what it is allowed to do,
  * in the JSON form that `apify-client` sends. An input that is not sent as JSON is left out.
  */
@@ -96,19 +115,13 @@ const checksumRequest = ({ type, id, input, options }: ChildRunRequest, runName:
     const { build, contentType, forcePermissionLevel, webhooks } = options;
     const request: Record<string, unknown> = { id, type };
 
-    // `apify-client` sends an object that is not binary data or a stream as JSON, unless `contentType` says otherwise.
-    const isJson =
-        input != null &&
-        typeof input === 'object' &&
-        !(input instanceof ArrayBuffer || ArrayBuffer.isView(input)) &&
-        typeof (input as Partial<Readable>).pipe !== 'function' &&
-        (!contentType || contentType.split(';', 1)[0].trim().toLowerCase() === 'application/json');
-    if (isJson) {
-        request.input = input;
-    } else if (input != null) {
+    const jsonInput = input == null ? { json: undefined } : toJsonInput(input, contentType);
+    if (!jsonInput) {
         log.warning(
             `The input of child run "${runName}" is not JSON, so it could not be checked against the recorded run.`,
         );
+    } else if (jsonInput.json != null) {
+        request.input = jsonInput.json;
     }
 
     // An empty list of webhooks and the `null` fields of a webhook are left out, as in the Python SDK.
@@ -197,7 +210,7 @@ export class ChildRunTracker {
     ) {
         if (runName != null) {
             if (!RUN_NAME_PATTERN.test(runName)) {
-                throw new Error(`\`runName\` must consist only of letters, digits, \`_\` and \`-\`, got "${runName}".`);
+                throw new Error(`\`runName\` must have 1 to 63 letters, digits, \`_\` or \`-\`, got "${runName}".`);
             }
             this.assertEnabled('`runName`');
         }
@@ -230,7 +243,7 @@ export class ChildRunTracker {
                 );
             }
 
-            const run = await this.getRecordedRun(client, recorded.runId);
+            const run = await this.getRecordedRun(client, recorded.runId, request.options.signal);
             if (!run) {
                 log.warning(`Child run "${runName}" was not found, starting a new one`, { runId: recorded.runId });
                 return this.startAndRecord(client, abortWithParent, start, { key, checksum });
@@ -495,14 +508,20 @@ export class ChildRunTracker {
 
     /**
      * Fetches a run recorded under a run name, retrying {@link NOT_FOUND_RETRIES} times at most while it is not found.
+     * Rejects with the reason of `signal` once it is aborted.
      */
-    private async getRecordedRun(client: ApifyClient, runId: string) {
-        let run = await client.run(runId).get();
+    private async getRecordedRun(client: ApifyClient, runId: string, signal?: AbortSignal) {
+        let run = await client.run(runId).get({ signal });
         for (let retry = 0; !run && retry < NOT_FOUND_RETRIES; retry++) {
-            await new Promise((resolve) => {
-                setTimeout(resolve, NOT_FOUND_RETRY_INTERVAL_MILLIS);
+            await new Promise<void>((resolve, reject) => {
+                const onAbort = () => reject(signal!.reason);
+                signal?.addEventListener('abort', onAbort, { once: true });
+                setTimeout(() => {
+                    signal?.removeEventListener('abort', onAbort);
+                    resolve();
+                }, NOT_FOUND_RETRY_INTERVAL_MILLIS);
             });
-            run = await client.run(runId).get();
+            run = await client.run(runId).get({ signal });
         }
         return run;
     }

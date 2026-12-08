@@ -215,13 +215,13 @@ export interface ChildRunOptions {
      */
     abortWithParent?: boolean;
     /**
-     * Name of the call site, made of letters, digits, `_` and `-`. All calls with the same run name return the same
-     * child run, also after a migration, reboot or resurrection of this run.
+     * Name of the call site, made of 1 to 63 letters, digits, `_` and `-`. All calls with the same run name return the
+     * same child run, also after a migration, reboot or resurrection of this run.
      *
      * A call returns the run recorded under its run name in whatever status it is in, and starts a new one only when
      * nothing is recorded under the name, or the recorded run is not found. Reusing the name for a different Actor,
-     * task, input, `build`, `forcePermissionLevel` or `webhooks` throws. An input that is not JSON is not checked,
-     * and a warning is logged.
+     * task, input, `build`, `forcePermissionLevel` or `webhooks` throws. An input that is not JSON, such as a stream,
+     * or a string or `Buffer` without a JSON `contentType`, is not checked, and a warning is logged.
      */
     runName?: string;
 }
