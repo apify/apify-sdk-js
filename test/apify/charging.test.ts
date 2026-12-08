@@ -165,7 +165,7 @@ describe('ChargingManager', () => {
             expect(chargeResult.eventChargeLimitReached).toBe(false);
         });
 
-        test('should overcharge by one item via pushData when budget is exhausted', async () => {
+        test('should push one item via pushData when the budget cannot cover one', async () => {
             setUpPlatformEnv({
                 maxTotalChargeUsd: '1.5',
                 pricingInfo: {
@@ -204,27 +204,28 @@ describe('ChargingManager', () => {
             chargeSpy.mockClear();
 
             // Now try to push 10 items - budget only allows 0 more events at $1 each
-            // pushData should overcharge by 1 item so the platform detects the overspend
+            // pushData pushes 1 item so that the platform detects the exhausted budget
             const result = await Actor.pushData(Array(10).fill({ hello: 'world' }), 'another-event');
 
-            // The API should be called with the overcharge of 1 event
+            // The API receives the charge of the pushed item
             expect(chargeSpy).toHaveBeenCalledTimes(1);
             expect(chargeSpy).toHaveBeenCalledWith({
                 eventName: 'another-event',
                 count: 1,
             });
 
+            // The item doesn't fit within the budget, so it's not reported as charged
             expect(result).toBeDefined();
-            expect(result!.chargedCount).toBe(1);
+            expect(result!.chargedCount).toBe(0);
             expect(result!.eventChargeLimitReached).toBe(true);
 
-            // Verify exactly 1 item was pushed (the overcharge item)
+            // Verify exactly 1 item was pushed
             const dataset = await Actor.openDataset();
             const items = await dataset.getData();
             expect(items.items).toHaveLength(1);
         });
 
-        test('should overcharge by one item via pushData when budget starts fully depleted', async () => {
+        test('should push one item via pushData when the budget starts fully depleted', async () => {
             setUpPlatformEnv({
                 maxTotalChargeUsd: '0.10',
                 pricingInfo: {
@@ -247,9 +248,9 @@ describe('ChargingManager', () => {
 
             const result = await Actor.pushData([{ a: 1 }, { b: 2 }, { c: 3 }], 'my-event');
 
-            // Budget is fully depleted → pushData overcharges by 1 item
+            // Budget is fully depleted → pushData pushes 1 item, which doesn't fit within the budget
             expect(result).toBeDefined();
-            expect(result!.chargedCount).toBe(1);
+            expect(result!.chargedCount).toBe(0);
             expect(result!.eventChargeLimitReached).toBe(true);
 
             expect(chargeSpy).toHaveBeenCalledTimes(1);
@@ -588,21 +589,21 @@ describe('ChargingManager', () => {
                 expect(chargingManager.getChargedEventCount('search')).toBe(2);
             });
 
-            test('remembers the count capped by the budget, not the requested one', async () => {
+            test('remembers the count within the budget and registers the full count', async () => {
                 const { chargeSpy, chargingManager } = await initPlatformActorWithChargeSpy({
                     maxTotalChargeUsd: '2.0',
                 });
 
-                // The budget covers two events and the manager overcharges by one so the platform terminates the run.
+                // The budget covers two events, while the platform receives all five and bills up to the budget.
                 expect(
                     (await Actor.charge({ eventName: 'search', count: 5, idempotencyKey: 'key-1' })).chargedCount,
-                ).toBe(3);
-                expect(chargeSpy).toHaveBeenCalledWith({ eventName: 'search', count: 3, idempotencyKey: 'key-1' });
+                ).toBe(2);
+                expect(chargeSpy).toHaveBeenCalledWith({ eventName: 'search', count: 5, idempotencyKey: 'key-1' });
 
                 expect(
                     (await Actor.charge({ eventName: 'search', count: 5, idempotencyKey: 'key-1' })).chargedCount,
-                ).toBe(3);
-                expect(chargingManager.getChargedEventCount('search')).toBe(3);
+                ).toBe(2);
+                expect(chargingManager.getChargedEventCount('search')).toBe(5);
                 expect(chargeSpy).toHaveBeenCalledTimes(1);
             });
         });
@@ -908,7 +909,7 @@ describe('ChargingManager', () => {
 
             // Without the charge lock all four pushes reserve against the same untouched budget and
             // 8 items land. Serialized, they get 2 + 2 + 1 + 0: the third push finds the budget spent
-            // and pushes a single item to overcharge, the fourth is already over budget.
+            // and pushes a single item so that the platform detects it, the fourth is already over budget.
             await Promise.all(Array.from({ length: 4 }, async () => Actor.pushData([{ a: 1 }, { b: 2 }])));
 
             const dataset = await Actor.openDataset();
@@ -916,6 +917,22 @@ describe('ChargingManager', () => {
 
             expect(items).toHaveLength(5);
             expect(Actor.getChargingManager().getChargedEventCount(DEFAULT_DATASET_ITEM_EVENT)).toBe(5);
+        });
+
+        test('reports the item pushed past the budget as not charged', async () => {
+            setUpLocalTestEnv({ maxTotalChargeUsd: '1.5' });
+            const { actor } = await initIsolatedDefaultActor();
+
+            expect((await actor.pushData([{ a: 1 }])).chargedCount).toBe(1);
+
+            // The budget can't cover another item, so one item is pushed and counted, but not reported as charged.
+            const result = await actor.pushData([{ b: 2 }, { c: 3 }]);
+            expect(result.chargedCount).toBe(0);
+            expect(result.eventChargeLimitReached).toBe(true);
+
+            const dataset = await actor.openDataset();
+            expect((await dataset.getData()).items).toHaveLength(2);
+            expect(actor.getChargingManager().getChargedEventCount(DEFAULT_DATASET_ITEM_EVENT)).toBe(2);
         });
 
         test('is not charged for a caller-supplied backend, which is left to store everything', async () => {
@@ -1026,7 +1043,7 @@ describe('ChargingManager', () => {
     });
 
     describe('charge() with overdrawn budget', () => {
-        test('should overcharge by one event when budget cannot cover the charge', async () => {
+        test('should send the charge to the platform when the budget cannot cover it', async () => {
             setUpPlatformEnv({
                 maxTotalChargeUsd: '0.00025',
                 pricingInfo: {
@@ -1055,13 +1072,13 @@ describe('ChargingManager', () => {
                 charge: chargeSpy,
             } as any);
 
-            // Try to charge - the budget doesn't allow another event,
-            // but we deliberately overcharge by 1 so that the platform detects the overspend and terminates the run
+            // Try to charge - the budget doesn't allow another event, so none is reported as charged,
+            // but the platform receives the charge, so it detects the exhausted budget and terminates the run
             const chargeResult = await Actor.charge({
                 eventName: 'event',
                 count: 1,
             });
-            expect(chargeResult.chargedCount).toBe(1);
+            expect(chargeResult.chargedCount).toBe(0);
             expect(chargeResult.eventChargeLimitReached).toBe(true);
             expect(chargeSpy).toHaveBeenCalledWith({
                 eventName: 'event',
@@ -1070,7 +1087,7 @@ describe('ChargingManager', () => {
 
             chargeSpy.mockClear();
 
-            // After the overcharge, we're already strictly over budget - subsequent charges should not pile on
+            // The run is now strictly over budget, so pushData writes and charges nothing
             const pushResult = await Actor.pushData([{ hello: 'world' }], 'event');
             expect(pushResult!.chargedCount).toBe(0);
             expect(pushResult!.eventChargeLimitReached).toBe(true);
@@ -1078,8 +1095,8 @@ describe('ChargingManager', () => {
         });
     });
 
-    describe('charge() overcharge behavior', () => {
-        test('should overcharge by exactly 1 event when count exceeds remaining budget', async () => {
+    describe('charge() over budget', () => {
+        test('should report only the events that fit when count exceeds remaining budget', async () => {
             setUpLocalTestEnv({ maxTotalChargeUsd: '3' });
 
             await initIsolatedDefaultActor();
@@ -1093,16 +1110,16 @@ describe('ChargingManager', () => {
             expect(result1.chargedCount).toBe(2);
 
             // Now only 1 event fits in the budget, but we ask for 5
-            // Should overcharge to maxEventChargeCount + 1 = 1 + 1 = 2
             const result2 = await Actor.charge({
                 eventName: 'test-event',
                 count: 5,
             });
-            expect(result2.chargedCount).toBe(2);
+            expect(result2.chargedCount).toBe(1);
             expect(result2.eventChargeLimitReached).toBe(true);
+            expect(Actor.getChargingManager().getChargedEventCount('test-event')).toBe(7);
         });
 
-        test('should not overcharge when the requested count fits within budget', async () => {
+        test('should report the full count when it fits within budget', async () => {
             setUpLocalTestEnv({ maxTotalChargeUsd: '5' });
 
             await initIsolatedDefaultActor();
@@ -1116,23 +1133,22 @@ describe('ChargingManager', () => {
             expect(result.eventChargeLimitReached).toBe(false);
         });
 
-        test('should overcharge by 1 when budget allows zero events', async () => {
+        test('should report no events when budget allows zero events', async () => {
             // In local test mode, all events cost $1 each, so a $0.5 budget means 0 events fit
             setUpLocalTestEnv({ maxTotalChargeUsd: '0.5' });
 
             await initIsolatedDefaultActor();
 
             // Budget is $0.5, events cost $1 each → maxEventChargeCount = 0
-            // Requesting count=1 exceeds the limit, so we overcharge: 0 + 1 = 1
             const result = await Actor.charge({
                 eventName: 'test-event',
                 count: 1,
             });
-            expect(result.chargedCount).toBe(1);
+            expect(result.chargedCount).toBe(0);
             expect(result.eventChargeLimitReached).toBe(true);
         });
 
-        test('should not overcharge when count exactly equals remaining budget', async () => {
+        test('should report the full count when it exactly equals remaining budget', async () => {
             setUpLocalTestEnv({ maxTotalChargeUsd: '3' });
 
             await initIsolatedDefaultActor();
@@ -1146,7 +1162,7 @@ describe('ChargingManager', () => {
             expect(result.eventChargeLimitReached).toBe(true); // limit is now reached
         });
 
-        test('should overcharge on the platform so the run gets terminated', async () => {
+        test('should send the charge to the platform so the run gets terminated', async () => {
             setUpPlatformEnv({
                 maxTotalChargeUsd: '0.20',
                 pricingInfo: {
@@ -1168,17 +1184,74 @@ describe('ChargingManager', () => {
             } as any);
 
             // Budget is fully exhausted, but we try to charge 1 more
-            // Should overcharge: 0 + 1 = 1 event charged
             const result = await Actor.charge({
                 eventName: 'task',
                 count: 1,
             });
-            expect(result.chargedCount).toBe(1);
+            expect(result.chargedCount).toBe(0);
             expect(result.eventChargeLimitReached).toBe(true);
             expect(chargeSpy).toHaveBeenCalledWith({
                 eventName: 'task',
                 count: 1,
             });
+        });
+
+        test('should send charges to the platform when the counts already exceed the budget', async () => {
+            setUpPlatformEnv({
+                maxTotalChargeUsd: '1.00',
+                pricingInfo: {
+                    search: {
+                        eventTitle: 'Search',
+                        eventPriceUsd: 1,
+                    },
+                },
+                chargedEventCounts: { search: 1_000_000 },
+            });
+
+            const { serviceLocator } = await initIsolatedDefaultActor();
+            useInMemoryStorage(serviceLocator);
+
+            const chargeSpy = vitest.fn().mockResolvedValue(undefined);
+            vitest.spyOn(Actor.apifyClient, 'run').mockReturnValue({
+                charge: chargeSpy,
+            } as any);
+
+            const result = await Actor.charge({ eventName: 'search', count: 3, idempotencyKey: 'key-1' });
+            expect(result.chargedCount).toBe(0);
+            expect(result.eventChargeLimitReached).toBe(true);
+
+            // A repeat under the same key is not sent again
+            await Actor.charge({ eventName: 'search', count: 3, idempotencyKey: 'key-1' });
+
+            expect(chargeSpy).toHaveBeenCalledTimes(1);
+            expect(chargeSpy).toHaveBeenCalledWith({ eventName: 'search', count: 3, idempotencyKey: 'key-1' });
+            expect(Actor.getChargingManager().getChargedEventCount('search')).toBe(1_000_003);
+        });
+
+        test('should count synthetic events over budget locally without sending them', async () => {
+            setUpPlatformEnv({
+                maxTotalChargeUsd: '1.00',
+                pricingInfo: {
+                    [DEFAULT_DATASET_ITEM_EVENT]: {
+                        eventTitle: 'Dataset item',
+                        eventPriceUsd: 1,
+                    },
+                },
+                chargedEventCounts: { [DEFAULT_DATASET_ITEM_EVENT]: 1 },
+            });
+
+            const { serviceLocator } = await initIsolatedDefaultActor();
+            useInMemoryStorage(serviceLocator);
+
+            const chargeSpy = vitest.fn().mockResolvedValue(undefined);
+            vitest.spyOn(Actor.apifyClient, 'run').mockReturnValue({
+                charge: chargeSpy,
+            } as any);
+
+            const result = await Actor.charge({ eventName: DEFAULT_DATASET_ITEM_EVENT, count: 1 });
+            expect(result.chargedCount).toBe(0);
+            expect(chargeSpy).not.toHaveBeenCalled();
+            expect(Actor.getChargingManager().getChargedEventCount(DEFAULT_DATASET_ITEM_EVENT)).toBe(2);
         });
     });
 

@@ -85,7 +85,7 @@ export interface ChargeResult {
     eventChargeLimitReached: boolean;
 
     /**
-     * The actual number of events that were successfully charged.
+     * The number of the charged events that fit within the remaining budget.
      *
      * This may be less than the requested count if charging the full amount would exceed
      * the maximum total charge limit (`maxTotalChargeUsd`).
@@ -343,8 +343,10 @@ export class ChargingManager {
     /**
      * Charge for a specified number of events - sub-operations of the Actor.
      *
-     * This method attempts to charge for the specified number of events, but may charge fewer
-     * if doing so would exceed the total budget limit (`maxTotalChargeUsd`).
+     * When `count` exceeds the remaining budget, `chargedCount` reports only the events that fit
+     * within the total budget limit (`maxTotalChargeUsd`). On the platform, the API receives the full
+     * `count` of a priced event and bills events only up to the run's maximum total charge, then
+     * terminates the run.
      *
      * **Important:** When using the `count` parameter to charge for multiple events at once,
      * be aware that the charge may be partially fulfilled, i.e. `chargedCount` can be less
@@ -423,30 +425,10 @@ export class ChargingManager {
                 };
             }
 
-            const maxEventChargeCount = this.calculateMaxEventChargeCountWithinLimit(eventName);
-
-            const chargedCount = (() => {
-                if (count <= maxEventChargeCount) {
-                    return count;
-                }
-
-                // If the caller tries to charge more than the budget allows, overcharge by one event
-                // so that the Actor is detected by the platform and terminated.
-                // But don't do this if already strictly over the budget - no point piling on charges.
-                if (this.calculateTotalChargedAmount() <= this.#maxTotalChargeUsd) {
-                    return maxEventChargeCount + 1;
-                }
-
-                return 0;
-            })();
-
-            if (chargedCount === 0) {
-                return {
-                    eventChargeLimitReached: count > 0, // Only true if user wanted to charge but couldn't
-                    chargedCount: 0,
-                    chargeableWithinLimit: this.calculateChargeableWithinLimit(),
-                };
-            }
+            // A priced event reaches the charge endpoint with its full count even past the budget. The platform bills
+            // only up to `maxTotalChargeUsd` and aborts the run once its own counts reach it, so its counts decide
+            // what is billed. The remaining budget limits only the `chargedCount` returned to the Actor.
+            const chargedCount = Math.min(count, this.calculateMaxEventChargeCountWithinLimit(eventName));
 
             const pricingInfo = this.#pricingInfo[eventName] ?? {
                 price: this.#isAtHome ? 0 : 1, // Use a nonzero price for local development so that the maximum budget can be reached
@@ -460,7 +442,7 @@ export class ChargingManager {
                 } else if (this.#pricingInfo[eventName] !== undefined) {
                     await this.#apifyClient.run(this.#actorRunId!).charge({
                         eventName,
-                        count: chargedCount,
+                        count,
                         idempotencyKey,
                         requestId,
                     });
@@ -469,9 +451,9 @@ export class ChargingManager {
                 }
             }
 
-            // Count the charge only after the API call succeeds, so a failed call retried under the same key
-            // is counted once.
-            this.#chargedEventCounts[eventName] = (this.#chargedEventCounts[eventName] ?? 0) + chargedCount;
+            // The local counts mirror the platform's, so they take the full count. Counting only after the API call
+            // succeeds keeps a failed call retried under the same key from being counted twice.
+            this.#chargedEventCounts[eventName] = (this.#chargedEventCounts[eventName] ?? 0) + count;
 
             // Remember the key for every charge that was counted, including events the API never receives,
             // such as synthetic ones - those are counted locally and a repeat would count them twice.
@@ -577,6 +559,8 @@ export class ChargingManager {
 
     /**
      * Get the number of events with given name that the Actor has charged for so far.
+     *
+     * The number includes the full `count` of every charge, including events beyond the budget that are not billed.
      */
     getChargedEventCount(eventName: string): number {
         if (this.#chargingState === undefined) {

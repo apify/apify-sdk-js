@@ -1341,14 +1341,17 @@ export class Actor<Data extends Dictionary = Dictionary> {
             if (eventName === undefined) {
                 // Nothing to charge here - the dataset backend charges the synthetic event for
                 // whatever it stores, so the result is read back off the charging state.
+                const chargeable =
+                    this.#chargingManager.calculateMaxEventChargeCountWithinLimit(DEFAULT_DATASET_ITEM_EVENT);
                 const chargedBefore = this.#chargingManager.getChargedEventCount(DEFAULT_DATASET_ITEM_EVENT);
                 await dataset.pushData(items);
+                const pushedCount =
+                    this.#chargingManager.getChargedEventCount(DEFAULT_DATASET_ITEM_EVENT) - chargedBefore;
 
                 return {
                     eventChargeLimitReached:
                         this.#chargingManager.isEventChargeLimitReached(DEFAULT_DATASET_ITEM_EVENT),
-                    chargedCount:
-                        this.#chargingManager.getChargedEventCount(DEFAULT_DATASET_ITEM_EVENT) - chargedBefore,
+                    chargedCount: Math.min(pushedCount, chargeable),
                     chargeableWithinLimit: this.#chargingManager.calculateChargeableWithinLimit(),
                 };
             }
@@ -1782,8 +1785,10 @@ export class Actor<Data extends Dictionary = Dictionary> {
     /**
      * Charge for a specified number of events - sub-operations of the Actor.
      *
-     * This method attempts to charge for the specified number of events, but may charge fewer
-     * if doing so would exceed the total budget limit (`maxTotalChargeUsd`).
+     * When `count` exceeds the remaining budget, `chargedCount` reports only the events that fit
+     * within the total budget limit (`maxTotalChargeUsd`). On the platform, the API receives the full
+     * `count` of a priced event and bills events only up to the run's maximum total charge, then
+     * terminates the run.
      *
      * **Important:** When using the `count` parameter to charge for multiple events at once,
      * be aware that the charge may be partially fulfilled — i.e. `chargedCount` can be less
@@ -2620,8 +2625,10 @@ export class Actor<Data extends Dictionary = Dictionary> {
     /**
      * Charge for a specified number of events - sub-operations of the Actor.
      *
-     * This method attempts to charge for the specified number of events, but may charge fewer
-     * if doing so would exceed the total budget limit (`maxTotalChargeUsd`).
+     * When `count` exceeds the remaining budget, `chargedCount` reports only the events that fit
+     * within the total budget limit (`maxTotalChargeUsd`). On the platform, the API receives the full
+     * `count` of a priced event and bills events only up to the run's maximum total charge, then
+     * terminates the run.
      *
      * **Important:** When using the `count` parameter to charge for multiple events at once,
      * be aware that the charge may be partially fulfilled — i.e. `chargedCount` can be less
