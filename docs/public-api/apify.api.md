@@ -298,7 +298,7 @@ export class ApifyStorageBackend implements StorageBackend {
     getStorageBackendCacheKey(): string;
     get stats(): StorageBackend['stats'];
     // (undocumented)
-    storageExists(id: string, type: StorageType): Promise<boolean>;
+    storageExists(identifier: string, type: StorageType): Promise<boolean>;
 }
 
 // @public (undocumented)

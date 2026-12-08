@@ -27,6 +27,8 @@ function createMockApifyClient() {
     });
     // Storages the platform reports as gone, so a stale alias mapping can be exercised.
     const deletedIds = new Set<string>();
+    // The API also finds a storage by its fully qualified `username/name`, reporting its own id and name.
+    const fullyQualifiedNames = new Map<string, { id: string; name: string }>();
     const resourceClient = (id: string) => ({
         // Full metadata, because crawlee's storage frontends read it when they open a storage.
         get: vi.fn(async () =>
@@ -40,6 +42,7 @@ function createMockApifyClient() {
                       totalRequestCount: 0,
                       handledRequestCount: 0,
                       pendingRequestCount: 0,
+                      ...fullyQualifiedNames.get(id),
                   },
         ),
         delete: vi.fn(async () => {
@@ -64,6 +67,7 @@ function createMockApifyClient() {
         setRecord,
         records,
         deletedIds,
+        fullyQualifiedNames,
     };
 }
 
@@ -266,6 +270,17 @@ describe('ApifyStorageBackend', () => {
 
         expect(client.getOrCreate).toHaveBeenCalledWith('my-store');
         expect(client.keyValueStore).toHaveBeenCalledWith('id-of-my-store');
+    });
+
+    test('opens an existing storage by its fully qualified name', async () => {
+        const client = createMockApifyClient();
+        client.fullyQualifiedNames.set('some-user/my-dataset', { id: 'dataset-id', name: 'my-dataset' });
+        const backend = new ApifyStorageBackend(asApifyClient(client));
+
+        const dataset = await Dataset.open('some-user/my-dataset', { storageBackend: backend });
+
+        expect(dataset.id).toBe('dataset-id');
+        expect(client.getOrCreate).not.toHaveBeenCalled();
     });
 
     test('partitions the storage cache by API credentials, not by access mode', () => {
