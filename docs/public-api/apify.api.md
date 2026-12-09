@@ -354,12 +354,14 @@ export class ChargingManager {
 
 // @public
 export type ChildRunClient = RunClient & {
+    readonly runName?: string;
     readonly abortWithParent: boolean;
 };
 
 // @public (undocumented)
 export interface ChildRunOptions {
     abortWithParent?: boolean;
+    runName?: string;
 }
 
 // @public (undocumented)
