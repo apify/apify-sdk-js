@@ -61,8 +61,8 @@ const STATUS_MAX_AGE_MILLIS = 10_000;
 const CONCURRENCY_POLL_INTERVAL_MILLIS = 1_000;
 
 /**
- * How many times a run recorded under a run name that the API does not find is fetched again, about 3 seconds in all,
- * before a new run replaces it. A run started moments ago may not be on every API replica yet.
+ * How many times a run recorded under a run name that the API does not find is fetched again before a new run replaces
+ * it. A run started moments ago may not be on every API replica yet.
  */
 const NOT_FOUND_RETRIES = 12;
 const NOT_FOUND_RETRY_INTERVAL_MILLIS = 250;
@@ -89,14 +89,13 @@ const withoutNullFields = (object: object) =>
     Object.fromEntries(Object.entries(object).filter(([, value]) => value != null));
 
 /**
- * Returns the JSON document that `apify-client` sends for `input`, or `undefined` if it does not send it as JSON. As in
- * the Python SDK, a string or binary input counts as JSON only under a JSON content type.
+ * Returns the JSON document that `apify-client` sends for `input`, or `undefined` if it does not send it as JSON. A
+ * string or binary input counts as JSON only under a JSON content type.
  */
 const toJsonInput = (input: {}, contentType: string | undefined): { json: unknown } | undefined => {
     if (contentType && !contentType.toLowerCase().includes('application/json')) return undefined;
     if (typeof (input as Partial<Readable>).pipe === 'function') return undefined;
     if (typeof input === 'string' || input instanceof ArrayBuffer || ArrayBuffer.isView(input)) {
-        // The client sends a string or binary input as it is.
         if (!contentType) return undefined;
         try {
             return { json: JSON.parse(typeof input === 'string' ? input : new TextDecoder().decode(input)) };
@@ -108,8 +107,8 @@ const toJsonInput = (input: {}, contentType: string | undefined): { json: unknow
 };
 
 /**
- * Hashes the Actor or task, the input and the run options that change which code runs or what it is allowed to do,
- * in the JSON form that `apify-client` sends. An input that is not sent as JSON is left out.
+ * Hashes the Actor or task, the input, and the `build`, `forcePermissionLevel` and `webhooks` options, as
+ * `apify-client` sends them. An input that is not sent as JSON is left out.
  */
 const checksumRequest = ({ type, id, input, options }: ChildRunRequest, runName: string) => {
     const { build, contentType, forcePermissionLevel, webhooks } = options;
@@ -124,7 +123,6 @@ const checksumRequest = ({ type, id, input, options }: ChildRunRequest, runName:
         request.input = jsonInput.json;
     }
 
-    // An empty list of webhooks and the `null` fields of a webhook are left out, as in the Python SDK.
     const checkedOptions = withoutNullFields({
         build,
         forcePermissionLevel,
