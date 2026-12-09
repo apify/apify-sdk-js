@@ -104,7 +104,7 @@
         "husky": "^9.1.7",
         "lint-staged": "^17.6.3",
         "oxfmt": "0.82.0",
-        "oxlint": "1.96.0",
+        "oxlint": "1.97.0",
         "oxlint-tsgolint": "7.0.2009",
         "playwright": "^1.65.2",
         "puppeteer": "^26.0.0",
@@ -113,11 +113,11 @@
         "typescript": "~7.0.2",
         "vitest": "^5.1.2"
     },
-    "packageManager": "pnpm@12.26.0",
+    "packageManager": "pnpm@12.28.0",
     "devEngines": {
         "packageManager": {
             "name": "pnpm",
-            "version": "12.26.0",
+            "version": "12.28.0",
             "onFail": "warn"
         }
     }
