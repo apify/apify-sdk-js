@@ -208,15 +208,30 @@ export interface ChildRunOptions {
      * finished child run that is resurrected, e.g. with `resurrect()` on its client from `Actor.childRuns()`, keeps its
      * finished status in the record and is not aborted. It cannot be combined with `token`, since the token is not
      * stored.
+     *
+     * On a call that returns the run recorded under its `runName`, the option replaces the recorded value, and leaving
+     * it out keeps it.
      * @default false
      */
     abortWithParent?: boolean;
+    /**
+     * Name of the call site, made of 1 to 63 letters, digits, `_` and `-`. All calls with the same run name return the
+     * same child run, also after a migration, reboot or resurrection of this run.
+     *
+     * A call returns the run recorded under its run name in whatever status it is in, and starts a new one only when
+     * nothing is recorded under the name, or the recorded run is not found. Reusing the name for a different Actor,
+     * task, input, `build`, `forcePermissionLevel` or `webhooks` throws. An input that is not JSON, such as a stream,
+     * or a string or `Buffer` without a JSON `contentType`, is not checked, and a warning is logged.
+     */
+    runName?: string;
 }
 
 /**
  * Client for a child run, as returned by {@apilink Actor.childRuns}.
  */
 export type ChildRunClient = RunClient & {
+    /** The run name of the call that recorded the run, if it had one. */
+    readonly runName?: string;
     /** Whether the run is aborted together with this run, as recorded at the time of the call. */
     readonly abortWithParent: boolean;
 };
@@ -843,12 +858,13 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async call(actorId: string, input?: ActorInput, options: CallOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
+        const { token, timeout: _timeout, abortWithParent, runName, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         // Like `ActorClient.call()`, but the run is recorded before it is waited for.
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...startOptions } = rest;
-        const run = await this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
+        const request = { type: 'actor', id: actorId, input, options: rest } as const;
+        const run = await this.#childRunTracker.startChildRun(client, { abortWithParent, runName, request }, async () =>
             client.actor(actorId).start(input, { ...startOptions, runTimeoutSecs, timeoutSecs, signal }),
         );
 
@@ -912,10 +928,11 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async start(actorId: string, input?: ActorInput, options: StartOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
+        const { token, timeout: _timeout, abortWithParent, runName, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        return this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
+        const request = { type: 'actor', id: actorId, input, options: rest } as const;
+        return this.#childRunTracker.startChildRun(client, { abortWithParent, runName, request }, async () =>
             client.actor(actorId).start(input, { ...rest, runTimeoutSecs }),
         );
     }
@@ -1002,12 +1019,13 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async callTask(taskId: string, input?: Dictionary, options: CallTaskOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
+        const { token, timeout: _timeout, abortWithParent, runName, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
         // Like `TaskClient.call()`, but the run is recorded before it is waited for.
         const { waitSecs, log, timeoutSecs = 'noTimeout', signal, ...startOptions } = rest;
-        const run = await this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
+        const request = { type: 'task', id: taskId, input, options: rest } as const;
+        const run = await this.#childRunTracker.startChildRun(client, { abortWithParent, runName, request }, async () =>
             client.task(taskId).start(input, { ...startOptions, runTimeoutSecs, timeoutSecs, signal }),
         );
 
@@ -1058,10 +1076,11 @@ export class Actor<Data extends Dictionary = Dictionary> {
      */
     async startTask(taskId: string, input?: Dictionary, options: StartTaskOptions = {}): Promise<ClientActorRun> {
         const runTimeoutSecs = options.timeout === 'inherit' ? this.getRemainingTimeSecs() : options.timeout;
-        const { token, timeout: _timeout, abortWithParent = false, ...rest } = options;
+        const { token, timeout: _timeout, abortWithParent, runName, ...rest } = options;
         const client = token ? this.newClient({ token }) : this.apifyClient;
 
-        return this.#childRunTracker.startChildRun(client, abortWithParent, async () =>
+        const request = { type: 'task', id: taskId, input, options: rest } as const;
+        return this.#childRunTracker.startChildRun(client, { abortWithParent, runName, request }, async () =>
             client.task(taskId).start(input, { ...rest, runTimeoutSecs }),
         );
     }

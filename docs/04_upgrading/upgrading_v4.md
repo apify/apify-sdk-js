@@ -3,7 +3,7 @@ id: upgrading-to-v4
 title: Upgrading to v4
 ---
 
-This page summarizes the breaking changes between Apify SDK v3 and v4. Apify SDK v4 adopts the redesigned Crawlee v4 interfaces (`Configuration`, `EventManager`, `StorageClient`, `ProxyConfiguration`), so most of the changes here track the corresponding Crawlee v4 changes.
+This page summarizes the breaking changes between Apify SDK v3 and v4. Apify SDK v4 adopts the redesigned Crawlee v4 interfaces (`Configuration`, `EventManager`, `StorageClient`, `ProxyConfiguration`), so most of the changes here track the corresponding Crawlee v4 changes. Code that uses Crawlee directly, such as the crawlers, is covered by the [Crawlee upgrading guide](https://crawlee.dev/js/docs/upgrading/upgrading-to-v4), and code that calls `apify-client` directly by the [`apify-client` upgrading guide](https://docs.apify.com/api/client/js/docs/upgrading/upgrading-to-v3).
 
 ## Node.js 22.15+
 
@@ -12,6 +12,10 @@ The SDK now requires **Node.js 22.15 or newer**.
 ## TypeScript 5.9+
 
 Type-checking against the SDK's declarations needs **TypeScript 5.9 or newer**, the same as Crawlee v4 and apify-client 3. Plain JavaScript projects are unaffected.
+
+## Do not install with `--omit=optional`
+
+Crawlee v4 stores data locally through `@crawlee/fs-storage-native`, a native module whose prebuilt binaries npm installs as per-platform optional dependencies. `npm install --omit=optional` skips them, and the first local run then fails with `Cannot find native binding`. The Dockerfiles of older Actor templates install with `npm install --omit=dev --omit=optional`, and `apify create` installed the Cheerio templates the same way, so remove `--omit=optional` from your Dockerfile and reinstall with a plain `npm install`. Runs on the Apify platform store data in the cloud and are not affected, but running the image locally is. See the [Crawlee upgrading guide](https://crawlee.dev/js/docs/upgrading/upgrading-to-v4#installing-with---omitoptional-breaks-native-dependencies) for the other native dependencies.
 
 ## ESM
 
@@ -186,6 +190,8 @@ On the platform, request queues can now be consumed in two modes, controlled by 
 await Actor.init({ requestQueueAccess: 'shared' });
 ```
 
+### `KeyValueStore.getPublicUrl()` is asynchronous
+
 `KeyValueStore.getPublicUrl()` is now asynchronous (it signs URLs server-side when running on the Apify platform). Update call sites accordingly:
 
 ```ts
@@ -235,7 +241,7 @@ When running locally, `Actor.getInput()` also accepts an `INPUT` or `INPUT.json`
 
 ### Input key configuration
 
-`Configuration.inputKey` is resolved from `ACTOR_INPUT_KEY`, then `APIFY_INPUT_KEY`, then `CRAWLEE_INPUT_KEY`, defaulting to `INPUT`. The last one is kept for compatibility with the Apify CLI, which sets all three; Crawlee itself no longer reads it. Locally the Actor stores data through `ApifyFileSystemStorageBackend`, a new export that extends Crawlee's `FileSystemStorageBackend`: it adopts a bare `INPUT` / `INPUT.json` in the default store as the record `INPUT` (and likewise a file named after the configured key as that key's record), and spares those keys when the store is purged on start. Plain Crawlee's backend does neither, so an `Actor.init({ storage })` with a plain `FileSystemStorageBackend` reads no hand-placed input and purges it. See [Out-of-band key-value files](https://crawlee.dev/js/docs/next/upgrading/upgrading-to-v4#out-of-band-key-value-files-eg-a-hand-placed-inputjson) in the Crawlee upgrading guide for the adoption rules.
+`Configuration.inputKey` is resolved from `ACTOR_INPUT_KEY`, then `APIFY_INPUT_KEY`, then `CRAWLEE_INPUT_KEY`, defaulting to `INPUT`. The last one is kept for compatibility with the Apify CLI, which sets all three; Crawlee itself no longer reads it. Locally the Actor stores data through `ApifyFileSystemStorageBackend`, a new export that extends Crawlee's `FileSystemStorageBackend`: it adopts a bare `INPUT` / `INPUT.json` in the default store as the record `INPUT` (and likewise a file named after the configured key as that key's record), and spares those keys when the store is purged on start. Plain Crawlee's backend does neither, so an `Actor.init({ storage })` with a plain `FileSystemStorageBackend` reads no hand-placed input and purges it. See [Out-of-band key-value files](https://crawlee.dev/js/docs/upgrading/upgrading-to-v4#out-of-band-key-value-files-eg-a-hand-placed-inputjson) in the Crawlee upgrading guide for the adoption rules.
 
 ## `Actor.main()` honors its options when the user function throws
 
@@ -254,7 +260,7 @@ await Actor.main(
 
 ## `apify-client` v3
 
-The SDK now depends on `apify-client` v3. `Actor.apifyClient` and `Actor.newClient()` return a v3 client, so code that calls the client directly is subject to the client's own breaking changes, listed in the [`apify-client` upgrading guide](https://docs.apify.com/api/client/js/docs/next/upgrading/upgrading-to-v3). These are the ones SDK users are most likely to hit:
+The SDK now depends on `apify-client` v3. `Actor.apifyClient` and `Actor.newClient()` return a v3 client, so code that calls the client directly is subject to the client's own breaking changes, listed in the [`apify-client` upgrading guide](https://docs.apify.com/api/client/js/docs/upgrading/upgrading-to-v3). These are the ones SDK users are most likely to hit:
 
 - The `timeout` option of `Actor.call()`, `Actor.start()` and `Actor.callTask()` keeps its name and meaning (seconds, or `'inherit'`). The SDK passes it to the client as `runTimeoutSecs`. Only direct client calls, such as `Actor.apifyClient.actor(id).call(input, { timeout })`, need the new name.
 - The client constructor no longer accepts `timeoutSecs`, and neither does `Actor.newClient()`. Use the per-tier options (`timeoutShortSecs`, `timeoutMediumSecs`, `timeoutLongSecs` and `timeoutMaxSecs`) instead.
@@ -276,6 +282,14 @@ await Actor.call('my-actor', 'some=body', { contentType: 'application/x-www-form
 await Actor.call('my-actor', { some: 'body' }, { contentType: 'application/x-www-form-urlencoded' });
 ```
 
+## `Actor.callTask()` redirects the run log
+
+`Actor.callTask()` now streams the log of the task run into the Actor's log while it waits for the run, like `Actor.call()` already did in v3. Pass `log: null` to turn it off, or a `Log` instance to redirect the log there.
+
+```ts
+await Actor.callTask('my-task', input, { log: null });
+```
+
 ## `maxItems` option removed
 
 `Actor.start()`, `Actor.call()`, `Actor.startTask()`, `Actor.callTask()` and `Actor.resurrect()` no longer include the `maxItems` option. It applied only to the pay-per-result pricing model. Instead, use `maxTotalChargeUsd`, which caps the cost of a run for any pricing model.
@@ -290,7 +304,7 @@ await Actor.call('my-actor', input, { maxTotalChargeUsd: 5 });
 
 ## Charged `Actor.pushData()` throws inside a request handler
 
-Crawlee v4 runs every request handler in a [storage transaction](https://crawlee.dev/js/docs/next/upgrading/upgrading-to-v4#storage-writes-in-request-handlers-are-transactional): dataset and key-value store writes are applied only when the handler succeeds. A charge is immediate and cannot be rolled back, so `Actor.pushData(item, eventName)` throws inside a request handler. It still type-checks, so the error shows up only at runtime:
+Crawlee v4 runs every request handler in a [storage transaction](https://crawlee.dev/js/docs/upgrading/upgrading-to-v4#storage-writes-in-request-handlers-are-transactional): dataset and key-value store writes are applied only when the handler succeeds. A charge is immediate and cannot be rolled back, so `Actor.pushData(item, eventName)` throws inside a request handler. It still type-checks, so the error shows up only at runtime:
 
 ```text
 Actor.pushData() with the event name 'result' cannot be used inside a storage transaction: the items are stored when the transaction commits, but the charge happens right away, so a rolled-back request would be billed for items that were never stored. ...
