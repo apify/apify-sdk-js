@@ -263,8 +263,8 @@ importers:
         specifier: ^8.18.2
         version: 8.18.2
       apify-test-tools:
-        specifier: github:apify/apify-test-tools#d72da68ea0ca818507392824e95b78a081b0f655
-        version: https://codeload.github.com/apify/apify-test-tools/tar.gz/d72da68ea0ca818507392824e95b78a081b0f655(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2)(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: github:apify/apify-test-tools#499bd096299fedebff5f9b685472fd28a469c7cd
+        version: https://codeload.github.com/apify/apify-test-tools/tar.gz/499bd096299fedebff5f9b685472fd28a469c7cd(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2)(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))
       commitlint:
         specifier: ^21.3.0
         version: 21.3.0(conventional-commits-parser@7.1.4)(typescript@7.0.2)
@@ -4833,8 +4833,8 @@ packages:
       axios:
         optional: true
 
-  apify-test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/d72da68ea0ca818507392824e95b78a081b0f655:
-    resolution: {gitHosted: true, integrity: sha512-gDh8g+DycGPDGD1Mm6thRk8rfZ+hJnbH/5NlKzqGnYXkJq1anMmObIl7D77f7AxJvMXXHsxy0oXOqQrrN7XFkg==, tarball: https://codeload.github.com/apify/apify-test-tools/tar.gz/d72da68ea0ca818507392824e95b78a081b0f655}
+  apify-test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/499bd096299fedebff5f9b685472fd28a469c7cd:
+    resolution: {gitHosted: true, integrity: sha512-K9bBuP/dHzzXGDA8LIUKoHz2J6qA+a5AppqWd8O5yJrwNE+rNnuwq9LlokCU+P+1SZDpogrlZIyGYM3T/HlJJQ==, tarball: https://codeload.github.com/apify/apify-test-tools/tar.gz/499bd096299fedebff5f9b685472fd28a469c7cd}
     version: 1.0.1
     engines: {node: ^22.12.0 || ^24.0.0 || >=26.0.0}
     hasBin: true
@@ -15205,7 +15205,7 @@ snapshots:
     optionalDependencies:
       axios: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
 
-  apify-test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/d72da68ea0ca818507392824e95b78a081b0f655(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2)(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))):
+  apify-test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/499bd096299fedebff5f9b685472fd28a469c7cd(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2)(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))):
     dependencies:
       '@apify/consts': 3.3.1
       '@crawlee/fs-storage-native': 0.2.2

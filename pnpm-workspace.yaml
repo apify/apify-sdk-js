@@ -22,7 +22,7 @@ minimumReleaseAgeExclude:
 
 allowBuilds:
   # Installed from GitHub until the local-runs work is released; the key pins the commit, so it changes with it.
-  'apify-test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/d72da68ea0ca818507392824e95b78a081b0f655': true
+  'apify-test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/499bd096299fedebff5f9b685472fd28a469c7cd': true
   '@apify/ui-icons': false
   '@playwright/browser-chromium': true
   '@swc/core': true
