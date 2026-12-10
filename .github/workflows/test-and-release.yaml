@@ -43,7 +43,7 @@ jobs:
                   check-latest: true
 
             - name: Install pnpm and dependencies
-              uses: apify/actions/pnpm-install@v1.12.0
+              uses: apify/actions/pnpm-install@v1.14.0
 
             - name: Cache Playwright browsers
               uses: actions/cache@v6.1.0
@@ -78,7 +78,7 @@ jobs:
                   check-latest: true
 
             - name: Install pnpm and dependencies
-              uses: apify/actions/pnpm-install@v1.12.0
+              uses: apify/actions/pnpm-install@v1.14.0
 
             - name: Build docs
               if: github.ref != 'refs/heads/master'
@@ -152,7 +152,7 @@ jobs:
                   check-latest: true
 
             - name: Install pnpm and dependencies
-              uses: apify/actions/pnpm-install@v1.12.0
+              uses: apify/actions/pnpm-install@v1.14.0
 
             - name: Lint
               run: pnpm lint
@@ -177,7 +177,7 @@ jobs:
                   check-latest: true
 
             - name: Install pnpm and dependencies
-              uses: apify/actions/pnpm-install@v1.12.0
+              uses: apify/actions/pnpm-install@v1.14.0
 
             - name: Build
               run: pnpm ci:build
@@ -204,10 +204,10 @@ jobs:
                   check-latest: true
 
             - name: Install pnpm and dependencies
-              uses: apify/actions/pnpm-install@v1.12.0
+              uses: apify/actions/pnpm-install@v1.14.0
 
             - name: Publish beta to npm
-              uses: apify/actions/execute-workflow@v1.12.0
+              uses: apify/actions/execute-workflow@v1.14.0
               with:
                   workflow: publish-to-npm.yaml
                   inputs: >

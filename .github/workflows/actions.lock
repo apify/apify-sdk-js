@@ -4,7 +4,7 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/check-pr-title.yaml':
-        - 'apify/actions@v1.12.0'
+        - 'apify/actions@v1.14.0'
     '.github/workflows/docs.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/configure-pages@v6.0.0'
@@ -13,32 +13,32 @@ workflows:
         - 'actions/setup-node@v7.2.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'actions/upload-pages-artifact@v5.0.0'
-        - 'apify/actions@v1.12.0'
+        - 'apify/actions@v1.14.0'
     '.github/workflows/factory_review.yaml':
-        - 'apify/actions@v1.12.0'
+        - 'apify/actions@v1.14.0'
     '.github/workflows/publish-to-npm.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
-        - 'apify/actions@v1.12.0'
+        - 'apify/actions@v1.14.0'
     '.github/workflows/release.yaml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
-        - 'apify/actions@v1.12.0'
+        - 'apify/actions@v1.14.0'
         - 'damianreeves/write-file-action@master'
         - 'softprops/action-gh-release@v3.0.5'
     '.github/workflows/test-and-release.yaml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
-        - 'apify/actions@v1.12.0'
+        - 'apify/actions@v1.14.0'
         - 'lycheeverse/lychee-action@v2.9.0'
         - 'peter-evans/create-or-update-comment@v5.0.0'
         - 'peter-evans/find-comment@v4.0.0'
     '.github/workflows/test-e2e.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
-        - 'apify/actions@v1.12.0'
+        - 'apify/actions@v1.14.0'
     '.github/workflows/update-new-issue.yaml':
         - 'actions/github-script@v9.0.0'
 dependencies:
@@ -124,9 +124,9 @@ dependencies:
         commit: 'sha1-48f256284bd46cdaab1048c3721360e808335d50'
         owner_id: 4038316
         repo_id: 220418983
-    'apify/actions@v1.12.0':
-        ref: 'v1.12.0'
-        commit: 'sha1-0420d0e97d34652f088bcdba1b904d66b449ab97'
+    'apify/actions@v1.14.0':
+        ref: 'v1.14.0'
+        commit: 'sha1-80ebbbcc97ebc7387196b95bdf552529ada20033'
         owner_id: 24586296
         repo_id: 1238646352
         uses:
