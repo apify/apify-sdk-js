@@ -1,0 +1,100 @@
+---
+id: child-runs
+title: Manage Actor child runs
+description: Track, name, abort and limit the runs started by your Actor
+---
+
+import ApiLink from '@site/src/components/ApiLink';
+
+The runs your Actor starts with <ApiLink to="class/Actor#start">`Actor.start()`</ApiLink>, <ApiLink to="class/Actor#call">`Actor.call()`</ApiLink>, <ApiLink to="class/Actor#startTask">`Actor.startTask()`</ApiLink> or <ApiLink to="class/Actor#callTask">`Actor.callTask()`</ApiLink> (see the [Call actor](./call-actor) guide) are its child runs. After <ApiLink to="class/Actor#init">`Actor.init()`</ApiLink>, the SDK records every child run in the default key-value store under the `APIFY_ACTOR_CHILD_RUNS` key. Your Actor therefore knows about its child runs even after a migration, reboot, metamorph or resurrection. The child runs started before `Actor.init()` aren't recorded, and neither are the runs started directly through the API client from <ApiLink to="class/Actor#newClient">`Actor.newClient()`</ApiLink> or `Actor.apifyClient`.
+
+## Listing child runs
+
+<ApiLink to="class/Actor#childRuns">`Actor.childRuns()`</ApiLink> returns a client for each recorded child run, in the order they were recorded, including the runs started before a migration, reboot or resurrection of your run. Each client is a regular [`RunClient`](https://docs.apify.com/api/client/js/reference/class/RunClient), so you can wait for the run, abort it or read its dataset.
+
+```javascript
+import { Actor } from 'apify';
+
+await Actor.init();
+
+await Actor.start('apify/hello-world');
+await Actor.start('apify/hello-world');
+
+for (const childRun of await Actor.childRuns()) {
+    const { id, status } = await childRun.waitForFinish();
+    console.log(`Child run ${id} finished with status ${status}`);
+}
+
+await Actor.exit();
+```
+
+A client of a run started with a custom `token` uses that token. After a migration, reboot or resurrection, it uses the default client instead, since the token isn't stored.
+
+## Aborting child runs with the parent
+
+With the <ApiLink to="interface/ChildRunOptions#abortWithParent">`abortWithParent`</ApiLink> option, the child run is gracefully aborted when your run is gracefully aborted, or when it exits through <ApiLink to="class/Actor#exit">`Actor.exit()`</ApiLink>, <ApiLink to="class/Actor#fail">`Actor.fail()`</ApiLink> or <ApiLink to="class/Actor#main">`Actor.main()`</ApiLink>. The abort happens whatever the exit code, so wait for the child runs you need before exiting. The clients from `Actor.childRuns()` have an `abortWithParent` property for that.
+
+```javascript
+import { Actor } from 'apify';
+
+await Actor.init();
+
+// The child run is aborted if this run is aborted or exits before the child run finishes.
+await Actor.start(
+    'apify/website-content-crawler',
+    { startUrls: [{ url: 'https://crawlee.dev' }] },
+    { abortWithParent: true },
+);
+
+const childRuns = await Actor.childRuns();
+await Promise.all(childRuns.filter((c) => c.abortWithParent).map((c) => c.waitForFinish()));
+
+await Actor.exit();
+```
+
+A hard abort, timeout or crash of your run leaves the child run running, and so does ending your run without `Actor.exit()`. `Actor.exit()` waits at most 10 seconds for the aborts. Once your run is being aborted or is exiting, a call with `abortWithParent` throws instead of starting a run. The option can't be combined with `token`.
+
+## Limiting concurrent child runs
+
+The <ApiLink to="interface/InitOptions#maxConcurrentChildRuns">`maxConcurrentChildRuns`</ApiLink> option of `Actor.init()` limits how many child runs can be active (`READY`, `RUNNING`, `ABORTING` or `TIMING-OUT`) at once. A call that would start one more child run waits until another one finishes, and throws instead once your run is being aborted or is exiting. The child runs started before a migration, reboot or resurrection count too.
+
+```javascript
+import { Actor } from 'apify';
+
+await Actor.init({ maxConcurrentChildRuns: 5 });
+
+const { urls } = await Actor.getInput();
+
+// At most 5 child runs are active at once. The other calls wait for a slot.
+await Promise.all(urls.map((url) => Actor.call('apify/website-content-crawler', { startUrls: [{ url }] })));
+
+await Actor.exit();
+```
+
+## Naming child runs
+
+With the <ApiLink to="interface/ChildRunOptions#runName">`runName`</ApiLink> option, all calls with the same run name return the same child run, also after a migration, reboot or resurrection of your run. The first call starts the run, and the later calls return it instead of starting a new one. A run name has 1 to 63 letters, digits, `_` and `-`.
+
+```javascript
+import { Actor } from 'apify';
+
+await Actor.init();
+
+// After a migration, the call waits for the run started before it instead of starting a new one.
+const run = await Actor.call(
+    'apify/website-content-crawler',
+    { startUrls: [{ url: 'https://crawlee.dev' }] },
+    { runName: 'crawl-docs' },
+);
+console.log(`The crawl finished with status ${run.status}`);
+
+await Actor.exit();
+```
+
+The later calls return the run in whatever status it is in, so a failed run stays failed. To try again, use a different run name. Reusing a run name for a different Actor, task or input throws, so keep the input the same in every process, without values like the current time.
+
+## Turning tracking off
+
+Recording the child runs costs key-value store writes. If your Actor starts many child runs and doesn't need the features above, turn the tracking off with `Actor.init({ trackChildRuns: false })`. `Actor.childRuns()`, `abortWithParent`, `maxConcurrentChildRuns` and `runName` then throw.
+
+Once your run records more than 50 child runs, the SDK logs a warning. To mute it, pass `disableExcessiveChildRunWarning: true` to `Actor.init()`.
