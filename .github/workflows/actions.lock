@@ -14,6 +14,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'actions/upload-pages-artifact@v5.0.0'
         - 'apify/actions@v1.14.0'
+        - 'apify/actions@v1.15.0'
     '.github/workflows/factory_review.yaml':
         - 'apify/actions@v1.14.0'
     '.github/workflows/publish-to-npm.yaml':
@@ -25,6 +26,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
         - 'apify/actions@v1.14.0'
+        - 'apify/actions@v1.15.0'
         - 'damianreeves/write-file-action@master'
         - 'softprops/action-gh-release@v3.0.5'
     '.github/workflows/test-and-release.yaml':
@@ -139,6 +141,11 @@ dependencies:
             - 'crate-ci/typos@512fc24f32f44ab01972217aaaf3dc86ec234d53'
             - 'pierotofy/set-swap-space@49819abfb41bd9b44fb781159c033dba90353a7c'
             - 'pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413'
+    'apify/actions@v1.15.0':
+        ref: 'v1.15.0'
+        commit: 'sha1-fdcde7e606040a4668377b94402d43f37acd5b19'
+        owner_id: 24586296
+        repo_id: 1238646352
     'crate-ci/typos@512fc24f32f44ab01972217aaaf3dc86ec234d53':
         ref: 'v1.50.2'
         commit: 'sha1-512fc24f32f44ab01972217aaaf3dc86ec234d53'
