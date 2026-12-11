@@ -93,6 +93,10 @@ jobs:
         environment:
             name: npm
             deployment: false
+        permissions:
+            contents: read
+            # For the Open Source Release Bot token.
+            id-token: write
         outputs:
             changelog_commitish: ${{ steps.commit.outputs.commit_long_sha }}
             version_number: ${{ needs.release_metadata.outputs.version_number }}
@@ -100,10 +104,18 @@ jobs:
             release_notes: ${{ needs.release_metadata.outputs.release_notes }}
 
         steps:
+            - name: Get Open Source Release Bot token
+              id: app-token
+              uses: apify/actions/get-github-app-token@v1.15.0
+              with:
+                  app: apify-open-source-release-bot
+                  permissions: |
+                      contents: write
+
             - name: Checkout repository
               uses: actions/checkout@v7.0.1
               with:
-                  token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+                  token: ${{ steps.app-token.outputs.token }}
                   fetch-depth: 0
 
             - name: Use Node.js
@@ -132,7 +144,7 @@ jobs:
               with:
                   message: 'chore(release): set package version to ${{ needs.release_metadata.outputs.version_number }} and update changelog [skip ci]'
                   pull: '--rebase --autostash'
-                  github-token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+                  github-token: ${{ steps.app-token.outputs.token }}
 
     create_github_release:
         name: Create github release
@@ -141,12 +153,23 @@ jobs:
         environment:
             name: npm
             deployment: false
-        env:
-            GITHUB_TOKEN: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+        permissions:
+            # For the Open Source Release Bot token.
+            id-token: write
         steps:
+            - name: Get Open Source Release Bot token
+              id: app-token
+              uses: apify/actions/get-github-app-token@v1.15.0
+              with:
+                  app: apify-open-source-release-bot
+                  permissions: |
+                      contents: write
+
             - name: Create release
               uses: softprops/action-gh-release@v3.0.5
               with:
+                  # The `token` input, which defaults to the workflow's GITHUB_TOKEN, takes precedence over a GITHUB_TOKEN env variable.
+                  token: ${{ steps.app-token.outputs.token }}
                   tag_name: ${{ needs.update_changelog.outputs.tag_name }}
                   name: ${{ needs.update_changelog.outputs.version_number }}
                   target_commitish: ${{ needs.update_changelog.outputs.changelog_commitish }}
@@ -160,14 +183,26 @@ jobs:
         environment:
             name: npm
             deployment: false
+        permissions:
+            contents: read
+            # For the Open Source Release Bot token.
+            id-token: write
         steps:
+            - name: Get Open Source Release Bot token
+              id: app-token
+              uses: apify/actions/get-github-app-token@v1.15.0
+              with:
+                  app: apify-open-source-release-bot
+                  permissions: |
+                      contents: write
+
             - name: Checkout repository
               uses: actions/checkout@v7.0.1
               with:
                   # Always check out the default branch (not the SHA) so the commit
                   # action can push to a branch ref.
                   ref: ${{ github.event.repository.default_branch }}
-                  token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+                  token: ${{ steps.app-token.outputs.token }}
 
             - name: Use Node.js
               uses: actions/setup-node@v7.2.0
@@ -190,7 +225,7 @@ jobs:
               with:
                   message: 'docs: version docs for ${{ needs.update_changelog.outputs.version_number }} [skip ci]'
                   pull: '--rebase --autostash'
-                  github-token: ${{ secrets.APIFY_SERVICE_ACCOUNT_GITHUB_TOKEN }}
+                  github-token: ${{ steps.app-token.outputs.token }}
 
     publish_to_npm:
         name: Publish to npm
