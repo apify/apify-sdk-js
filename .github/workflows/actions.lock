@@ -3,6 +3,9 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/check-actions-lock.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'github/gh-actions-lock@verify/v0.5.1'
     '.github/workflows/check-pr-title.yaml':
         - 'apify/actions@v1.14.0'
     '.github/workflows/docs.yaml':
@@ -149,6 +152,11 @@ dependencies:
         commit: 'sha1-7d5624061f5b9d729a2acb90d4d8ea9f2f6e3ddf'
         owner_id: 957246
         repo_id: 258052107
+    'github/gh-actions-lock@verify/v0.5.1':
+        ref: 'verify/v0.5.1'
+        commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
+        owner_id: 9919
+        repo_id: 1217640442
     'lycheeverse/lychee-action@v2.9.0':
         ref: 'v2.9.0'
         commit: 'sha1-e7477775783ea5526144ba13e8db5eec57747ce8'
