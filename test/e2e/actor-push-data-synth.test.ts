@@ -1,6 +1,6 @@
-import { buildActor, testActor } from 'apify-test-tools';
+import { buildActor, testActor } from '@apify/test-tools';
 
-import { sdkActor, setPayPerEvent, runWithChargedEvents } from './harness.js';
+import { sdkActor, setPayPerEvent } from './harness.js';
 
 export const main = async () => {
     const { Actor, log } = await import('apify');
@@ -24,12 +24,13 @@ beforeAll(async () => {
 });
 
 testActor(actor, 'pushData charges both apify-default-dataset-item and custom event', async ({ expect, run }) => {
-    const expected = { 'apify-actor-start': 1, 'apify-default-dataset-item': 100, result: 100 };
     const result = await run({ input: {}, options: { maxTotalChargeUsd: 10 } });
-    const runInfo = await runWithChargedEvents(result.id, expected);
-
-    expect(runInfo.status).toBe('SUCCEEDED');
-    expect(runInfo.chargedEventCounts).toEqual(expected);
+    await expect(result).toFinishWith({
+        datasetItemCount: 100,
+        failedRequests: null,
+        chargedEventCounts: { 'apify-actor-start': 1, 'apify-default-dataset-item': 100, result: 100 },
+        strictChargedEventCounts: true,
+    });
 });
 
 testActor(actor, 'charge limit applies to combined cost of both events', async ({ expect, run }) => {
@@ -38,13 +39,11 @@ testActor(actor, 'charge limit applies to combined cost of both events', async (
     // Remaining: $0.50
     // Each pushData item costs $0.005 (default) + $0.01 (result) = $0.015
     // Items within budget: floor($0.50 / $0.015) = 33
-    const expected = { 'apify-actor-start': 1, 'apify-default-dataset-item': 33, result: 33 };
     const result = await run({ input: {}, options: { maxTotalChargeUsd: 1.5 } });
-    const runInfo = await runWithChargedEvents(result.id, expected);
-
-    expect(runInfo.status).toBe('SUCCEEDED');
-    expect(runInfo.chargedEventCounts).toEqual(expected);
-
-    const { items } = await result.getDataset();
-    expect(items).toHaveLength(33);
+    await expect(result).toFinishWith({
+        datasetItemCount: 33,
+        failedRequests: null,
+        chargedEventCounts: { 'apify-actor-start': 1, 'apify-default-dataset-item': 33, result: 33 },
+        strictChargedEventCounts: true,
+    });
 });

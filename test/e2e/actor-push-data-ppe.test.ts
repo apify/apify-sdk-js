@@ -1,6 +1,6 @@
-import { buildActor, testActor } from 'apify-test-tools';
+import { buildActor, testActor } from '@apify/test-tools';
 
-import { sdkActor, setPayPerEvent, runWithChargedEvents } from './harness.js';
+import { sdkActor, setPayPerEvent } from './harness.js';
 
 export const main = async () => {
     const { Actor, log } = await import('apify');
@@ -25,19 +25,20 @@ beforeAll(async () => {
 
 testActor(actor, 'unlimited push', async ({ expect, run }) => {
     const result = await run({ input: {}, options: { maxTotalChargeUsd: 10 } });
-    const runInfo = await runWithChargedEvents(result.id, { 'apify-actor-start': 1, result: 100 });
-
-    expect(runInfo.status).toBe('SUCCEEDED');
-    expect(runInfo.chargedEventCounts).toEqual({ 'apify-actor-start': 1, result: 100 });
+    await expect(result).toFinishWith({
+        datasetItemCount: 100,
+        failedRequests: null,
+        chargedEventCounts: { 'apify-actor-start': 1, result: 100 },
+        strictChargedEventCounts: true,
+    });
 });
 
 testActor(actor, 'charge limit works as intended', async ({ expect, run }) => {
     const result = await run({ input: {}, options: { maxTotalChargeUsd: 1.5 } });
-    const runInfo = await runWithChargedEvents(result.id, { 'apify-actor-start': 1, result: 50 });
-
-    expect(runInfo.status).toBe('SUCCEEDED');
-    expect(runInfo.chargedEventCounts).toEqual({ 'apify-actor-start': 1, result: 50 });
-
-    const { items } = await result.getDataset();
-    expect(items).toHaveLength(50);
+    await expect(result).toFinishWith({
+        datasetItemCount: 50,
+        failedRequests: null,
+        chargedEventCounts: { 'apify-actor-start': 1, result: 50 },
+        strictChargedEventCounts: true,
+    });
 });

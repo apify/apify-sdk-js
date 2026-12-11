@@ -1,8 +1,8 @@
 import { join } from 'node:path';
 
 import { type ActorUpdateOptions, ApifyClient } from 'apify-client';
-import { defineActor, pollUntil, type RunOutcome } from 'apify-test-tools';
-import { ActorSource, inlineMain } from 'apify-test-tools/ad-hoc';
+import { defineActor, type RunOutcome } from '@apify/test-tools';
+import { ActorSource, inlineMain } from '@apify/test-tools/ad-hoc';
 import { describe, inject } from 'vitest';
 
 /**
@@ -73,14 +73,3 @@ export const setPayPerEvent = async (actorId: string, events: Record<string, num
         ],
     } as unknown as ActorUpdateOptions);
 };
-
-/**
- * The platform reconciles `chargedEventCounts` onto the run record asynchronously after the run finishes
- * (noticeably slower for runs that hit the charge limit), so wait for the expected value instead of a fixed delay.
- */
-export const runWithChargedEvents = (runId: string, expected: Record<string, number>) =>
-    pollUntil(
-        async () => (await client.run(runId).get())!,
-        (run) => JSON.stringify(run.chargedEventCounts ?? {}) === JSON.stringify(expected),
-        { timeout: 60_000 },
-    );
