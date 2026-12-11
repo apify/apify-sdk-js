@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import { testActor } from 'apify-test-tools';
+import { testActor } from '@apify/test-tools';
 
 import { sdkActor } from './harness.js';
 

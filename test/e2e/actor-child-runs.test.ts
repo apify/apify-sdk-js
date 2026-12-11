@@ -1,6 +1,6 @@
 import type { strict } from 'node:assert';
 
-import { testActor } from 'apify-test-tools';
+import { testActor } from '@apify/test-tools';
 
 import { sdkActor } from './harness.js';
 

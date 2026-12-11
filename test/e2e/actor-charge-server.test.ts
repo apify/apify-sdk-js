@@ -1,5 +1,5 @@
 import type { ActorUpdateOptions } from 'apify-client';
-import { buildActor, testActor } from 'apify-test-tools';
+import { buildActor, testActor } from '@apify/test-tools';
 
 import { client, sdkActor, setPayPerEvent } from './harness.js';
 

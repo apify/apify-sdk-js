@@ -247,6 +247,9 @@ importers:
       '@apify/oxlint-config':
         specifier: ^0.4.1
         version: 0.4.1(oxlint@1.97.0(oxlint-tsgolint@7.0.2009))
+      '@apify/test-tools':
+        specifier: github:apify/apify-test-tools#64b978ae3098c854086403dea80746a88e051f12
+        version: https://codeload.github.com/apify/apify-test-tools/tar.gz/64b978ae3098c854086403dea80746a88e051f12(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2)(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))
       '@apify/tsconfig':
         specifier: ^0.2.0
         version: 0.2.0
@@ -262,9 +265,6 @@ importers:
       '@types/ws':
         specifier: ^8.18.2
         version: 8.18.2
-      apify-test-tools:
-        specifier: github:apify/apify-test-tools#499bd096299fedebff5f9b685472fd28a469c7cd
-        version: https://codeload.github.com/apify/apify-test-tools/tar.gz/499bd096299fedebff5f9b685472fd28a469c7cd(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2)(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))
       commitlint:
         specifier: ^21.3.0
         version: 21.3.0(conventional-commits-parser@7.1.4)(typescript@7.0.2)
@@ -578,6 +578,18 @@ packages:
   '@apify/pseudo_url@3.0.6':
     resolution: {integrity: sha512-5yXh8H/lghavIa5Su692Hblg7lFNLutpksdaCmhNpVNTMFsAeae7S5PDN6/l6JmV6YYgmjYAIeRCvicl+6f/9Q==}
     engines: {node: '>=22'}
+
+  '@apify/test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/64b978ae3098c854086403dea80746a88e051f12':
+    resolution: {gitHosted: true, integrity: sha512-p0r3YGERjeAKTGJTNRvfJfHUX8ZXGjWD7sDTkzAZSmPTa/rg0pCf+uKIQoKIA/LfMfPtlivTE+fCtqlHp/RnWg==, tarball: https://codeload.github.com/apify/apify-test-tools/tar.gz/64b978ae3098c854086403dea80746a88e051f12}
+    version: 1.0.1
+    engines: {node: ^22.12.0 || ^24.0.0 || >=26.0.0}
+    hasBin: true
+    peerDependencies:
+      typescript: '>=5'
+      vitest: '>=5.0.0'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
 
   '@apify/timeout@1.1.0':
     resolution: {integrity: sha512-IM6gh7Q+2mH1kQnx0Jr0OmD+XajTktRcZDImPuFQtOmOobBWr52l64/RpVzHv5qdvwfA7AolbRvRs5IJ/KXSVw==}
@@ -4831,18 +4843,6 @@ packages:
       axios: ^1.21.1
     peerDependenciesMeta:
       axios:
-        optional: true
-
-  apify-test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/499bd096299fedebff5f9b685472fd28a469c7cd:
-    resolution: {gitHosted: true, integrity: sha512-K9bBuP/dHzzXGDA8LIUKoHz2J6qA+a5AppqWd8O5yJrwNE+rNnuwq9LlokCU+P+1SZDpogrlZIyGYM3T/HlJJQ==, tarball: https://codeload.github.com/apify/apify-test-tools/tar.gz/499bd096299fedebff5f9b685472fd28a469c7cd}
-    version: 1.0.1
-    engines: {node: ^22.12.0 || ^24.0.0 || >=26.0.0}
-    hasBin: true
-    peerDependencies:
-      typescript: '>=5'
-      vitest: '>=5.0.0'
-    peerDependenciesMeta:
-      typescript:
         optional: true
 
   arg@5.0.2:
@@ -9980,6 +9980,26 @@ snapshots:
   '@apify/pseudo_url@3.0.6':
     dependencies:
       '@apify/log': 3.1.3
+
+  '@apify/test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/64b978ae3098c854086403dea80746a88e051f12(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2)(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))':
+    dependencies:
+      '@apify/consts': 3.3.1
+      '@crawlee/fs-storage-native': 0.2.2
+      '@slack/web-api': 8.7.0
+      adm-zip: 0.6.1
+      apify-client: 2.26.1(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+      ignore: 7.0.17
+      oxc-parser: 0.156.0
+      oxc-transform: 0.156.0
+      picomatch: 4.0.7
+      vitest: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+      yargs: 18.2.0
+      zod: 4.6.7
+    optionalDependencies:
+      typescript: 7.0.2
+    transitivePeerDependencies:
+      - debug
+      - supports-color
 
   '@apify/timeout@1.1.0': {}
 
@@ -15204,26 +15224,6 @@ snapshots:
       zod: 4.6.7
     optionalDependencies:
       axios: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
-
-  apify-test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/499bd096299fedebff5f9b685472fd28a469c7cd(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2)(vitest@5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))):
-    dependencies:
-      '@apify/consts': 3.3.1
-      '@crawlee/fs-storage-native': 0.2.2
-      '@slack/web-api': 8.7.0
-      adm-zip: 0.6.1
-      apify-client: 2.26.1(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
-      ignore: 7.0.17
-      oxc-parser: 0.156.0
-      oxc-transform: 0.156.0
-      picomatch: 4.0.7
-      vitest: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
-      yargs: 18.2.0
-      zod: 4.6.7
-    optionalDependencies:
-      typescript: 7.0.2
-    transitivePeerDependencies:
-      - debug
-      - supports-color
 
   arg@5.0.2: {}
 

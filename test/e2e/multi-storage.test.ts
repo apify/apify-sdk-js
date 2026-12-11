@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import { pollUntil, testActor } from 'apify-test-tools';
+import { pollUntil, testActor } from '@apify/test-tools';
 
 import { sdkActor, client } from './harness.js';
 
