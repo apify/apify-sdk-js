@@ -30,7 +30,7 @@ const actor = sdkActor(
     'multi-storage',
     import.meta.filename,
     main,
-    join(import.meta.dirname, 'actors', 'multiStorage'),
+    join(import.meta.dirname, 'actors', 'multi-storage'),
 );
 
 testActor(actor, 'aliased storages are resolved and written to correctly', async ({ expect, run }) => {

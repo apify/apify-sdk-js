@@ -31,7 +31,7 @@ const actor = sdkActor(
     'multi-storage-local',
     import.meta.filename,
     main,
-    join(import.meta.dirname, 'actors', 'multiStorageLocal'),
+    join(import.meta.dirname, 'actors', 'multi-storage-local'),
 );
 
 interface LifecycleSummary {

@@ -18,7 +18,7 @@ export const main = async () => {
     await Actor.exit();
 };
 
-const actor = sdkActor('actor-input', import.meta.filename, main, join(import.meta.dirname, 'actors', 'actorInput'));
+const actor = sdkActor('actor-input', import.meta.filename, main, join(import.meta.dirname, 'actors', 'actor-input'));
 
 testActor(actor, 'defaults work', async ({ expect, run }) => {
     const result = await run({ input: {} });
