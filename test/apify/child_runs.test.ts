@@ -1102,4 +1102,97 @@ describe('child run tracking', () => {
             expect(startSpy).not.toBeCalled();
         });
     });
+
+    describe('autoMemoizeChildRuns', () => {
+        const newMemoizingActor = async (options: InitOptions = {}) => {
+            const config = new Configuration({ autoMemoizeChildRuns: true });
+            const { actor } = createIsolatedActor({ config, storageClient: storage });
+            await actor.init({ gracefulShutdown: false, ...options });
+            return actor;
+        };
+
+        beforeEach(() => {
+            getSpy.mockImplementation(async function (this: RunClient) {
+                return { ...startedRun, id: this.id! };
+            });
+        });
+
+        test('identical calls resolve to one run, and calls with a run name or a different input start new runs', async () => {
+            const actor = await newMemoizingActor();
+            startRuns('a', 'b', 'c');
+
+            expect((await actor.start(actId, input)).id).toBe('a');
+            expect((await actor.start(actId, input)).id).toBe('a');
+            expect((await actor.start(actId, input, { runName: 'second' })).id).toBe('b');
+            expect((await actor.start(actId, { foo: 'baz' })).id).toBe('c');
+
+            expect(startSpy).toBeCalledTimes(3);
+        });
+
+        test('the run is recorded under the first 63 characters of its checksum', async () => {
+            const actor = await newMemoizingActor();
+
+            await actor.start(actId, input);
+
+            const checksum = createHash('sha256')
+                .update('{"id":"some-act-id","input":{"foo":"bar"},"type":"actor"}')
+                .digest('hex');
+            expect(await getRegistry(actor)).toEqual({
+                runs: { [`implicit:${checksum.slice(0, 63)}`]: { ...recorded, checksum } },
+            });
+        });
+
+        test('a call resolves to the run recorded by an earlier process', async () => {
+            await (await newMemoizingActor()).start(actId, input);
+            const actor = await newMemoizingActor();
+
+            expect((await actor.start(actId, input)).id).toBe(startedRun.id);
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('is turned on by the `APIFY_AUTO_MEMOIZE_CHILD_RUNS` environment variable', async () => {
+            vitest.stubEnv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true');
+            onTestFinished(() => {
+                vitest.unstubAllEnvs();
+            });
+            const { actor } = await newInitializedActor();
+
+            await actor.start(actId, input);
+            await actor.start(actId, input);
+
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('childRuns() does not return the implicit run name', async () => {
+            const actor = await newMemoizingActor();
+            await actor.start(actId, input);
+
+            expect((await actor.childRuns()).map((c) => c.runName)).toEqual([undefined]);
+        });
+
+        test.each([
+            ['a stream', Readable.from(['{}']), undefined],
+            ['a string without a JSON content type', '{}', undefined],
+            ['a non-JSON content type', Buffer.from('foo'), 'text/plain'],
+        ])('an input that is %s throws, and nothing starts', async (_, nonJsonInput, contentType) => {
+            const actor = await newMemoizingActor();
+
+            await expect(actor.start(actId, nonJsonInput as ActorInput, { contentType })).rejects.toThrow(
+                new TypeError(
+                    'An implicit run name needs a JSON input. Pass a `runName`, or turn `autoMemoizeChildRuns` off.',
+                ),
+            );
+            expect(startSpy).not.toBeCalled();
+        });
+
+        test('init() throws with `trackChildRuns: false`', async () => {
+            const config = new Configuration({ autoMemoizeChildRuns: true });
+            const { actor } = createIsolatedActor({ config, storageClient: storage });
+
+            await expect(actor.init({ trackChildRuns: false })).rejects.toThrow(
+                '`autoMemoizeChildRuns` requires child run tracking',
+            );
+            expect(actor.initialized).toBe(false);
+        });
+    });
 });

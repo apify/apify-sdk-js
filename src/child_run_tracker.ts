@@ -18,6 +18,7 @@ import type { ApifyClient } from './index.js';
 const CHILD_RUNS_KVS_KEY = 'APIFY_ACTOR_CHILD_RUNS';
 const RUN_KEY_PREFIX = 'run:';
 const NAME_KEY_PREFIX = 'name:';
+const IMPLICIT_KEY_PREFIX = 'implicit:';
 const RUN_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,63}$/;
 
 // Members this SDK does not know, e.g. written by a newer SDK before a metamorph, are kept.
@@ -108,14 +109,20 @@ const toJsonInput = (input: {}, contentType: string | undefined): { json: unknow
 
 /**
  * Hashes the Actor or task, the input, and the `build`, `forcePermissionLevel` and `webhooks` options, as
- * `apify-client` sends them. An input that is not sent as JSON is left out.
+ * `apify-client` sends them. An input that is not sent as JSON is left out, or throws without `runName`, since an
+ * implicit run name would then map calls with different inputs to one run.
  */
-const checksumRequest = ({ type, id, input, options }: ChildRunRequest, runName: string) => {
+const checksumRequest = ({ type, id, input, options }: ChildRunRequest, runName?: string) => {
     const { build, contentType, forcePermissionLevel, webhooks } = options;
     const request: Record<string, unknown> = { id, type };
 
     const jsonInput = input == null ? { json: undefined } : toJsonInput(input, contentType);
     if (!jsonInput) {
+        if (runName == null) {
+            throw new TypeError(
+                'An implicit run name needs a JSON input. Pass a `runName`, or turn `autoMemoizeChildRuns` off.',
+            );
+        }
         log.warning(
             `The input of child run "${runName}" is not JSON, so it could not be checked against the recorded run.`,
         );
@@ -147,6 +154,7 @@ export class ChildRunTracker {
     private warnOnExcessiveRuns = true;
     private warnedExcessiveRuns = false;
     private maxConcurrentRuns?: number;
+    private autoMemoize = false;
 
     private registry: ChildRunRegistry = { runs: {} };
     private loading?: Promise<void>;
@@ -176,7 +184,10 @@ export class ChildRunTracker {
         trackChildRuns = true,
         disableExcessiveChildRunWarning = false,
         maxConcurrentChildRuns,
-    }: Pick<InitOptions, 'trackChildRuns' | 'disableExcessiveChildRunWarning' | 'maxConcurrentChildRuns'>) {
+        autoMemoizeChildRuns = false,
+    }: Pick<InitOptions, 'trackChildRuns' | 'disableExcessiveChildRunWarning' | 'maxConcurrentChildRuns'> & {
+        autoMemoizeChildRuns?: boolean;
+    }) {
         if (maxConcurrentChildRuns != null) {
             if (!Number.isInteger(maxConcurrentChildRuns) || maxConcurrentChildRuns < 1) {
                 throw new Error('`maxConcurrentChildRuns` must be a positive integer.');
@@ -187,15 +198,22 @@ export class ChildRunTracker {
                 );
             }
         }
+        if (autoMemoizeChildRuns && !trackChildRuns) {
+            throw new Error(
+                '`autoMemoizeChildRuns` requires child run tracking, which is turned off with `trackChildRuns: false`.',
+            );
+        }
 
         this.enabled = trackChildRuns;
         this.warnOnExcessiveRuns = !disableExcessiveChildRunWarning;
         this.maxConcurrentRuns = maxConcurrentChildRuns ?? undefined;
+        this.autoMemoize = autoMemoizeChildRuns;
     }
 
     /**
      * Starts a child run using `start`, and records it before returning it. Waits for a slot first, if the concurrency
-     * limit is set. With `runName`, returns the run recorded under the name instead, if there is one.
+     * limit is set. With `runName`, returns the run recorded under the name instead, if there is one. With
+     * `autoMemoizeChildRuns`, a call without `runName` uses the checksum of its request as an implicit run name.
      */
     async startChildRun(
         client: ApifyClient,
@@ -220,24 +238,26 @@ export class ChildRunTracker {
         if (!this.enabled) return start();
 
         await this.load();
-        if (runName == null) return this.startAndRecord(client, abortWithParent, start);
+        if (runName == null && !this.autoMemoize) return this.startAndRecord(client, abortWithParent, start);
 
-        const key = NAME_KEY_PREFIX + runName;
         const checksum = checksumRequest(request, runName);
+        // An implicit run name has the format of an explicit one, which allows 63 characters.
+        const name = runName ?? checksum.slice(0, 63);
+        const key = (runName == null ? IMPLICIT_KEY_PREFIX : NAME_KEY_PREFIX) + name;
         return this.withNameLock(key, async () => {
             const recorded = this.registry.runs[key];
             if (!recorded) return this.startAndRecord(client, abortWithParent, start, { key, checksum });
 
             if (recorded.checksum !== checksum) {
                 throw new Error(
-                    `The run name "${runName}" was already used for a different Actor, task, input or run options. ` +
+                    `The run name "${name}" was already used for a different Actor, task, input or run options. ` +
                         'Use a unique `runName` for each child run.',
                 );
             }
 
             const run = await this.getRecordedRun(client, recorded.runId, request.options.signal);
             if (!run) {
-                log.warning(`Child run "${runName}" was not found, starting a new one`, { runId: recorded.runId });
+                log.warning(`Child run "${name}" was not found, starting a new one`, { runId: recorded.runId });
                 return this.startAndRecord(client, abortWithParent, start, { key, checksum });
             }
 
