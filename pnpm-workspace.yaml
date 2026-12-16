@@ -21,6 +21,8 @@ minimumReleaseAgeExclude:
   - vitest@4.1.0
 
 allowBuilds:
+  # Installed from GitHub until the local-runs work is released; the key pins the commit, so it changes with it.
+  '@apify/test-tools@https://codeload.github.com/apify/apify-test-tools/tar.gz/64b978ae3098c854086403dea80746a88e051f12': true
   '@apify/ui-icons': false
   '@playwright/browser-chromium': true
   '@swc/core': true
