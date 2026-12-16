@@ -57,6 +57,7 @@
         "test": "vitest run --silent",
         "test:e2e": "pnpm test:e2e:sdk",
         "test:e2e:sdk": "pnpm test:e2e:sdk:tarball && node test/e2e/runSdkTests.mjs",
+        "test:e2e:runtime": "pnpm test:e2e:sdk:tarball && APIFY_API_BASE_URL=${APIFY_API_BASE_URL:-http://localhost:3333} APIFY_TOKEN=${APIFY_TOKEN:-local-actor-runtime-token} node test/e2e/runSdkTests.mjs --runtime",
         "test:e2e:sdk:tarball": "pnpm build && mv $(pnpm pack | tail -n 1) test/e2e/apify.tgz",
         "tsc-check-tests": "tsc --noEmit --project test/tsconfig.json",
         "coverage": "vitest --coverage",

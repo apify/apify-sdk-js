@@ -15,7 +15,14 @@ const rootPath = dirname(fileURLToPath(import.meta.url));
 const basePath = join(rootPath, 'sdk');
 const actorBasePath = join(basePath, 'actorBase');
 
-async function run() {
+// Tests that need something the local Actor runtime does not emulate. The `--runtime` flag leaves them out.
+const NOT_IN_RUNTIME = {
+    actorChargeServer: 'Multi-tenant Actor Standby is not emulated.',
+    actorChildRuns: 'An empty list of runs has `limit: 0`, which `apify-client` rejects.',
+    publicUrl: 'Public storage URLs are not emulated.',
+};
+
+async function run({ onRuntime }) {
     if (!process.env.APIFY_TOKEN) {
         log.error('APIFY_TOKEN is not set in the environment variables.');
         return;
@@ -27,6 +34,12 @@ async function run() {
     const dirs = paths.filter((dirent) => dirent.isDirectory() && dirent.name !== basename(actorBasePath));
 
     for (const dir of dirs) {
+        const notInRuntimeReason = NOT_IN_RUNTIME[dir.name];
+        if (onRuntime && notInRuntimeReason) {
+            log.info(`${dir.name} skipped: ${notInRuntimeReason}`);
+            continue;
+        }
+
         await runWorker(dir.name);
     }
 }
@@ -108,6 +121,7 @@ async function runTest(dirName) {
 
     const client = new ApifyClient({
         token: process.env.APIFY_TOKEN,
+        baseUrl: process.env.APIFY_API_BASE_URL,
     });
 
     const actorName = `apify-sdk-js-test-harness-${dirName}-${cryptoRandomObjectId()}`;
@@ -172,10 +186,14 @@ async function runTest(dirName) {
 }
 
 if (isMainThread) {
-    if (process.argv.length === 3) {
-        await runWorker(process.argv[2]);
+    const args = process.argv.slice(2);
+    const onRuntime = args.includes('--runtime');
+    const [testName] = args.filter((arg) => arg !== '--runtime');
+
+    if (testName) {
+        await runWorker(testName);
     } else {
-        await run();
+        await run({ onRuntime });
     }
 } else {
     await runTest(workerData);

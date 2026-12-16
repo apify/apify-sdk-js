@@ -7,6 +7,7 @@ import { cryptoRandomObjectId } from '@apify/utilities';
 
 const client = new ApifyClient({
     token: process.env.APIFY_TOKEN,
+    baseUrl: process.env.APIFY_API_BASE_URL,
 });
 
 const actor = client.actor(process.argv[2]);

@@ -6,6 +6,7 @@ import { sleep } from 'crawlee';
 
 const client = new ApifyClient({
     token: process.env.APIFY_TOKEN,
+    baseUrl: process.env.APIFY_API_BASE_URL,
 });
 
 const actor = client.actor(process.argv[2]);
@@ -51,7 +52,8 @@ test('unlimited push', async () => {
 test('charge limit works as intended', async () => {
     const run = await runActor({}, { maxTotalChargeUsd: 1.5 });
 
-    assert.strictEqual(run.status, 'SUCCEEDED');
+    // A run that reaches its charge limit is aborted. It ends as SUCCEEDED when the Actor exits before the abort arrives.
+    assert.ok(['SUCCEEDED', 'ABORTED'].includes(run.status), `run.status=${run.status}`);
     assert.deepEqual(run.chargedEventCounts, {
         'apify-actor-start': 1,
         result: 50,

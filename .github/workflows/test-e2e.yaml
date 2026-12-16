@@ -8,6 +8,9 @@ on:
     schedule:
         # Runs at 2 am every day
         - cron: '0 2 * * *'
+    # Pull requests run the tests against the local Actor runtime, see the `runtime_*` jobs.
+    pull_request:
+        branches: [master]
 
 concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
@@ -16,6 +19,7 @@ concurrency:
 jobs:
     build_and_test:
         name: Build & Test
+        if: github.event_name != 'pull_request'
         runs-on: ubuntu-26.04
         environment:
             name: e2e-tests
@@ -41,3 +45,72 @@ jobs:
               run: pnpm test:e2e
               env:
                   APIFY_TOKEN: ${{ secrets.APIFY_SCRAPER_TESTS_API_TOKEN }}
+
+    runtime_tests_change_check:
+        name: Actor runtime tests change check
+        if: github.event_name == 'pull_request'
+        runs-on: ubuntu-26.04
+        outputs:
+            changed: ${{ steps.changed-files.outputs.changed }}
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v7.0.1
+              with:
+                  fetch-depth: 2
+
+            # The checkout is the merge commit of the pull request, whose first parent is the base branch.
+            - name: Get changed files that affect the E2E tests on the Actor runtime
+              id: changed-files
+              run: |
+                  if git diff --quiet HEAD^1 HEAD -- .github/workflows/test-e2e.yaml package.json test/e2e; then
+                      echo "changed=false" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "changed=true" >> "$GITHUB_OUTPUT"
+                  fi
+
+    runtime_build_and_test:
+        name: Build & Test on Actor runtime
+        # Pull requests from forks can't read the Apify API token, so their E2E tests run against the local Actor
+        # runtime. A pull request that changes this workflow, `package.json`, or the E2E tests runs them too, so that
+        # this job gets tested.
+        needs: [runtime_tests_change_check]
+        if: >-
+            ${{
+              github.event.pull_request.head.repo.full_name != github.repository ||
+              needs.runtime_tests_change_check.outputs.changed == 'true'
+            }}
+        runs-on: ubuntu-26.04
+        timeout-minutes: 60
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v7.0.1
+
+            - name: Use Node.js
+              uses: actions/setup-node@v7.2.0
+              with:
+                  node-version: 26
+                  check-latest: true
+
+            - name: Install pnpm and dependencies
+              uses: apify/actions/pnpm-install@v1.17.0
+
+            - name: Build
+              run: pnpm ci:build
+
+            - name: Install Apify CLI
+              run: |
+                  npm install --global apify-cli@latest
+                  apify --version
+
+            - name: Start the local Actor runtime
+              run: |
+                  apify runtime install
+                  apify runtime start --detach
+
+            - name: Test
+              run: pnpm test:e2e:runtime
+
+            - name: Print the Actor runtime log
+              if: failure()
+              run: docker logs --tail 500 apify-actor-runtime
