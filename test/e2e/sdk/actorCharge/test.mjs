@@ -6,6 +6,7 @@ import { sleep } from 'crawlee';
 
 const client = new ApifyClient({
     token: process.env.APIFY_TOKEN,
+    baseUrl: process.env.APIFY_API_BASE_URL,
 });
 
 const actor = client.actor(process.argv[2]);
@@ -54,7 +55,8 @@ test('basic functionality', async () => {
 test('charge limit', async () => {
     const run = await runActor({}, { maxTotalChargeUsd: 0.2 }, { foobar: 3 });
 
-    assert.strictEqual(run.status, 'SUCCEEDED');
+    // A run that reaches its charge limit is aborted. It ends as SUCCEEDED when the Actor exits before the abort arrives.
+    assert.ok(['SUCCEEDED', 'ABORTED'].includes(run.status), `run.status=${run.status}`);
 
     // The Actor tries to charge 4 events, the limit allows 2, but the SDK intentionally overcharges by 1 so that the Actor doesn't get stuck
     assert.deepEqual(run.chargedEventCounts, { foobar: 3 });

@@ -2,6 +2,7 @@ import { Actor, ApifyClient, log } from 'apify';
 
 const client = new ApifyClient({
     token: process.env.APIFY_TOKEN,
+    baseUrl: process.env.APIFY_API_BASE_URL,
 });
 
 const run = await client.run(process.env.ACTOR_RUN_ID).get();
