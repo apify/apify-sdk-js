@@ -47,7 +47,7 @@ test('charge limit', async () => {
         1,
         `There must be exactly one item in the charging dataset (ID ${run.defaultDatasetId})`,
     );
-    // The Actor tries to charge 4 events, the limit allows 2, but the SDK intentionally overcharges by 1 so that the Actor doesn't get stuck
-    assert.strictEqual(chargingRecords.items[0].chargedCount, 3);
+    // The Actor tries to charge 4 events and the limit allows 2, so the charging log records the 2 within the budget
+    assert.strictEqual(chargingRecords.items[0].chargedCount, 2);
     assert.strictEqual(chargingRecords.items[0].eventName, 'foobar');
 });

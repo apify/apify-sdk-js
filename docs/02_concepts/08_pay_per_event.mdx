@@ -72,11 +72,11 @@ The user spending limit for the run is available in your Actor code as the `ACTO
 
 - `eventChargeLimitReached`: Checks if the user's spending limits has been reached and doesn't allow for another charge of the event.
 - `chargeableWithinLimit`: Indicates how many events of each type can still be charged within the remaining budget.
-- `chargedCount`: Indicates how many events were billed by the call.
+- `chargedCount`: Indicates how many of the events fit within the remaining budget.
 
 <CodeBlock language="typescript">{ChargeLimitCheckSource}</CodeBlock>
 
-When the charge limit is reached, <ApiLink to="class/Actor#charge">`Actor.charge`</ApiLink> stops charging and <ApiLink to="class/Actor#pushData">`Actor.pushData`</ApiLink> stops pushing data. The platform then aborts the run automatically. However, the run keeps consuming platform resources for a short time before it stops. For details, see [Handle graceful shutdown](https://docs.apify.com/platform/actors/publishing/monetize/pay-per-event#handle-graceful-shutdown).
+When the charge limit is reached, <ApiLink to="class/Actor#charge">`Actor.charge`</ApiLink> reports it in the returned `ChargeResult` and <ApiLink to="class/Actor#pushData">`Actor.pushData`</ApiLink> stops pushing data. The platform bills nothing beyond the limit and aborts the run automatically. However, the run keeps consuming platform resources for a short time before it stops. For details, see [Handle graceful shutdown](https://docs.apify.com/platform/actors/publishing/monetize/pay-per-event#handle-graceful-shutdown).
 
 ### Charge inside a request handler
 
