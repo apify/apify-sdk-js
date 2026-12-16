@@ -253,6 +253,7 @@ export const apifyConfigFields: {
     actorPricingInfo: ConfigField<z.ZodOptional<z.ZodString>>;
     chargedEventCounts: ConfigField<z.ZodOptional<z.ZodString>>;
     actorStoragesJson: ConfigField<z.ZodOptional<z.ZodString>>;
+    autoMemoizeChildRuns: ConfigField<z.ZodDefault<z.ZodPreprocess<z.ZodBoolean, unknown>>>;
     storageClientOptions: ConfigField<z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>>;
 };
 

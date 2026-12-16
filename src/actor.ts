@@ -38,7 +38,13 @@ import type {
 import { type ActorResource, ApifyClient, Run as ClientActorRun } from 'apify-client';
 import { z } from 'zod';
 
-import { ACTOR_ENV_VARS, ACTOR_EVENT_NAMES, APIFY_ENV_VARS, META_ORIGINS } from '@apify/consts';
+import {
+    ACTOR_ENV_VARS,
+    ACTOR_EVENT_NAMES,
+    ACTOR_JOB_TERMINAL_STATUSES,
+    APIFY_ENV_VARS,
+    META_ORIGINS,
+} from '@apify/consts';
 import { decryptInputSecrets } from '@apify/input_secrets';
 import log from '@apify/log';
 import { addTimeoutToPromise } from '@apify/timeout';
@@ -222,6 +228,13 @@ export interface ChildRunOptions {
      * nothing is recorded under the name, or the recorded run is not found. Reusing the name for a different Actor,
      * task, input, `build`, `forcePermissionLevel` or `webhooks` throws. An input that is not JSON, such as a stream,
      * or a string or `Buffer` without a JSON `contentType`, is not checked, and a warning is logged.
+     *
+     * `Actor.call()` and `Actor.callTask()` record the timestamp of the last log message they redirected with the run,
+     * and a later call that returns the recorded run continues the redirect 1 ms after it. A recorded run whose log
+     * was not redirected yet gets its whole log redirected, and one that already finished gets the rest of its log.
+     *
+     * With the `autoMemoizeChildRuns` configuration option, a call without a run name gets an implicit one derived from
+     * the Actor or task, the input and the checked run options, and its input must be JSON.
      */
     runName?: string;
 }
@@ -379,6 +392,8 @@ export class Actor<Data extends Dictionary = Dictionary> {
     static #instance?: Actor;
 
     #childRunTracker: ChildRunTracker;
+    /** IDs of the runs whose log a call redirects right now. */
+    #runsWithRedirectedLog = new Set<string>();
 
     /**
      * Configuration of this SDK instance (provided to its constructor). See {@apilink Configuration} for details.
@@ -587,7 +602,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
             );
         }
 
-        this.#childRunTracker.configure(options);
+        this.#childRunTracker.configure({ ...options, autoMemoizeChildRuns: this.configuration.autoMemoizeChildRuns });
         this.initialized = true;
 
         checkCrawleeVersion();
@@ -874,6 +889,11 @@ export class Actor<Data extends Dictionary = Dictionary> {
     /**
      * Waits for a child run to finish while its log is redirected, like `call()` of `apify-client`, and records the
      * status it finished in.
+     *
+     * The log of a run whose log an earlier call redirected, e.g. in an earlier process of this run, continues after
+     * the last redirected message. Its timestamp is recorded with a run that has a run name at every `persistState`
+     * event and when the redirect ends. A run that is already finished is returned without waiting. Only one call at
+     * a time redirects the log of a run.
      */
     async #waitForChildRun(
         client: ApifyClient,
@@ -881,25 +901,54 @@ export class Actor<Data extends Dictionary = Dictionary> {
         { log: toLog, ...waitOptions }: Pick<ActorCallOptions, 'log' | 'waitSecs' | 'timeoutSecs' | 'signal'>,
     ): Promise<ClientActorRun> {
         const runClient = client.run(run.id);
-        let streamedLog: StreamedLog | undefined;
-        try {
-            streamedLog = await runClient.getStreamedLog({ toLog, signal: waitOptions.signal });
-        } catch (error) {
-            // An aborted call rejects with the reason of its signal, which the wait below takes care of.
-            if (!waitOptions.signal?.aborted) {
-                log.warning(
-                    `Waiting for run ${run.id} without log redirection, which could not be set up: ${(error as Error).message}`,
-                );
-            }
-        }
-
-        streamedLog?.start();
-        try {
-            const finishedRun = await runClient.waitForFinish(waitOptions);
+        const isFinished = (ACTOR_JOB_TERMINAL_STATUSES as readonly string[]).includes(run.status);
+        const waitForRun = async () => {
+            const finishedRun = isFinished ? run : await runClient.waitForFinish(waitOptions);
             await this.#childRunTracker.update(finishedRun);
             return finishedRun;
+        };
+        // A second redirect of the same run, e.g. from a concurrent call with the same run name, would repeat each
+        // line of its log.
+        if (toLog === null || this.#runsWithRedirectedLog.has(run.id)) return waitForRun();
+
+        this.#runsWithRedirectedLog.add(run.id);
+        try {
+            const lastRedirectedLogAt = this.#childRunTracker.lastRedirectedLogAt(run.id);
+            // Log timestamps have millisecond precision, and `since` includes the messages logged at that time.
+            const since = lastRedirectedLogAt && new Date(lastRedirectedLogAt.getTime() + 1);
+            let streamedLog: StreamedLog | undefined;
+            try {
+                streamedLog = await runClient.getStreamedLog({ toLog, since, signal: waitOptions.signal });
+            } catch (error) {
+                // An aborted call rejects with the reason of its signal, which the wait below takes care of.
+                if (!waitOptions.signal?.aborted) {
+                    log.warning(
+                        `Waiting for run ${run.id} without log redirection, which could not be set up: ${(error as Error).message}`,
+                    );
+                }
+            }
+            if (!streamedLog) return await waitForRun();
+
+            const recordRedirectedLog = async () =>
+                this.#childRunTracker.recordRedirectedLog(run.id, streamedLog.lastRedirectedAt);
+
+            // Stopped right after it starts, the log stream of a finished run reads the whole log in one request.
+            streamedLog.start();
+            // The event is also emitted before a migration and a reboot, after which this process records nothing.
+            // No later call returns a run without a run name, so the timestamp of its log is not recorded.
+            if (this.#childRunTracker.hasRunName(run.id)) this.on(EventType.PERSIST_STATE, recordRedirectedLog);
+            try {
+                return await waitForRun();
+            } finally {
+                this.off(EventType.PERSIST_STATE, recordRedirectedLog);
+                try {
+                    await streamedLog.stop();
+                } finally {
+                    await recordRedirectedLog();
+                }
+            }
         } finally {
-            await streamedLog?.stop();
+            this.#runsWithRedirectedLog.delete(run.id);
         }
     }
 

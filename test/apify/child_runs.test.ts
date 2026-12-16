@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 
-import { bindMethodsToServiceLocator, KeyValueStore, MemoryStorageBackend, ServiceLocator } from '@crawlee/core';
+import {
+    bindMethodsToServiceLocator,
+    EventType,
+    KeyValueStore,
+    MemoryStorageBackend,
+    ServiceLocator,
+} from '@crawlee/core';
 import type { Actor, InitOptions, PlatformEventManager, StartOptions } from 'apify';
 import { Configuration } from 'apify';
 import type { ActorInput, Run as ActorRun } from 'apify-client';
@@ -158,7 +164,7 @@ describe('child run tracking', () => {
 
             expect(taskStartSpy).toBeCalledWith(input, expect.not.objectContaining({ log: null }));
             expect(taskStartSpy).toBeCalledWith(input, expect.objectContaining({ signal, timeoutSecs: 30 }));
-            expect(getStreamedLogSpy).toBeCalledWith({ toLog: null, signal });
+            expect(getStreamedLogSpy).not.toBeCalled();
             expect(waitForFinishSpy).toBeCalledWith({ timeoutSecs: 30, signal });
         });
 
@@ -189,6 +195,254 @@ describe('child run tracking', () => {
 
             expect(await getRegistry(actor)).toEqual({ ...unknown, runs: { ...unknown.runs, [key]: recorded } });
             expect((await actor.childRuns()).map(({ id }) => id)).toEqual(['other-run', startedRun.id]);
+        });
+    });
+
+    describe('log redirect', () => {
+        const runName = 'scrape-eu';
+        const nameKey = `name:${runName}`;
+        const redirectedAt = '2024-08-08T12:13:00.123Z';
+        const named = { ...recorded, checksum: expect.any(String) };
+        const newStreamedLog = (lastRedirectedAt?: string) => ({
+            start: vitest.fn(),
+            stop: vitest.fn().mockResolvedValue(undefined),
+            lastRedirectedAt: lastRedirectedAt ? new Date(lastRedirectedAt) : undefined,
+        });
+        /** Records a child run the way an earlier process of the parent, e.g. before a migration, would have. */
+        const storeNamedRun = async (lastRedirectedLogAt?: string, method: 'start' | 'startTask' = 'start') => {
+            await (await newInitializedActor()).actor[method](actId, input, { runName });
+            if (!lastRedirectedLogAt) return;
+            const registry = (await getRegistry(newActor()))!;
+            registry.runs[nameKey].lastRedirectedLogAt = lastRedirectedLogAt;
+            await storeRegistry(registry);
+        };
+
+        test.each(['call', 'callTask'] as const)(
+            '%s() records the timestamp of the last redirected log message once the redirect ends',
+            async (method) => {
+                getStreamedLogSpy.mockResolvedValue(newStreamedLog(redirectedAt) as any);
+                const { actor } = await newInitializedActor();
+
+                await actor[method](actId, input, { runName });
+
+                expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: undefined, signal: undefined });
+                expect(await getRegistry(actor)).toEqual({
+                    runs: { [nameKey]: { ...named, status: 'SUCCEEDED', lastRedirectedLogAt: redirectedAt } },
+                });
+            },
+        );
+
+        test('call() without a run name records no timestamp, since no later call returns its run', async () => {
+            getStreamedLogSpy.mockResolvedValue(newStreamedLog(redirectedAt) as any);
+            const { actor, events } = await newInitializedActor();
+            let listenersWhileWaiting: number | undefined;
+            waitForFinishSpy.mockImplementation(async () => {
+                listenersWhileWaiting = events.listenerCount(EventType.PERSIST_STATE);
+                return finishedRun;
+            });
+
+            await actor.call(actId, input);
+
+            expect(listenersWhileWaiting).toBe(0);
+            expect(await getRegistry(actor)).toEqual({ runs: { [key]: { ...recorded, status: 'SUCCEEDED' } } });
+        });
+
+        test('call() records the timestamp of the last redirected log message at a `persistState` event', async () => {
+            getStreamedLogSpy.mockResolvedValue(newStreamedLog(redirectedAt) as any);
+            const { actor, events } = await newInitializedActor();
+            let recordedWhileWaiting: unknown;
+            waitForFinishSpy.mockImplementation(async () => {
+                events.emit(EventType.PERSIST_STATE, { isMigrating: true });
+                await events.waitForAllListenersToComplete();
+                recordedWhileWaiting = (await getRegistry(actor))?.runs[nameKey];
+                return finishedRun;
+            });
+
+            await actor.call(actId, input, { runName });
+
+            expect(recordedWhileWaiting).toEqual({ ...named, lastRedirectedLogAt: redirectedAt });
+            expect(events.listenerCount(EventType.PERSIST_STATE)).toBe(0);
+        });
+
+        test('call() records no timestamp when the log is not redirected', async () => {
+            const { actor } = await newInitializedActor();
+
+            await actor.call(actId, input, { runName, log: null });
+
+            expect(await getRegistry(actor)).toEqual({ runs: { [nameKey]: { ...named, status: 'SUCCEEDED' } } });
+        });
+
+        test.each([
+            ['call', 'start'],
+            ['callTask', 'startTask'],
+        ] as const)(
+            '%s() continues the redirect of a recorded run 1 ms after the last redirected log message',
+            async (method, startMethod) => {
+                await storeNamedRun(redirectedAt, startMethod);
+                const { actor } = await newInitializedActor();
+
+                await actor[method](actId, input, { runName });
+
+                expect(getStreamedLogSpy).toBeCalledWith({
+                    toLog: undefined,
+                    since: new Date('2024-08-08T12:13:00.124Z'),
+                    signal: undefined,
+                });
+            },
+        );
+
+        test('call() redirects the whole log of a recorded run whose log was not redirected yet', async () => {
+            await storeNamedRun();
+            const { actor } = await newInitializedActor();
+
+            await actor.call(actId, input, { runName });
+
+            expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: undefined, signal: undefined });
+        });
+
+        test('call() redirects the rest of the log of a recorded run that already finished, without waiting', async () => {
+            await storeNamedRun(redirectedAt);
+            const streamedLog = newStreamedLog('2024-08-08T12:13:05.000Z');
+            getStreamedLogSpy.mockResolvedValue(streamedLog as any);
+            getSpy.mockResolvedValue(finishedRun);
+            const { actor } = await newInitializedActor();
+
+            expect(await actor.call(actId, input, { runName })).toEqual(finishedRun);
+
+            expect(getStreamedLogSpy.mock.calls[0][0].since).toEqual(new Date('2024-08-08T12:13:00.124Z'));
+            expect(streamedLog.start).toBeCalledTimes(1);
+            expect(streamedLog.stop).toBeCalledTimes(1);
+            expect(waitForFinishSpy).not.toBeCalled();
+            expect((await getRegistry(actor))!.runs[nameKey]).toMatchObject({
+                status: 'SUCCEEDED',
+                lastRedirectedLogAt: '2024-08-08T12:13:05.000Z',
+            });
+        });
+
+        test.each([
+            ['equal', redirectedAt],
+            ['older', '2024-08-08T12:12:59.000Z'],
+        ])('a timestamp %s to the recorded one is not recorded', async (_, lastRedirectedAt) => {
+            await storeNamedRun(redirectedAt);
+            getStreamedLogSpy.mockResolvedValue(newStreamedLog(lastRedirectedAt) as any);
+            const { actor } = await newInitializedActor();
+
+            await actor.call(actId, input, { runName });
+
+            expect((await getRegistry(actor))!.runs[nameKey].lastRedirectedLogAt).toBe(redirectedAt);
+        });
+
+        test('a recorded run replaced by a new one starts without the timestamp of the old one', async () => {
+            await storeNamedRun(redirectedAt);
+            const { actor } = await newInitializedActor();
+            getSpy.mockResolvedValue(undefined);
+            startRuns('new-run');
+            vitest.useFakeTimers();
+            onTestFinished(() => {
+                vitest.useRealTimers();
+            });
+
+            const call = actor.call(actId, input, { runName });
+            await vitest.runAllTimersAsync();
+            await call;
+
+            expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: undefined, signal: undefined });
+            expect((await getRegistry(actor))!.runs[nameKey]).not.toHaveProperty('lastRedirectedLogAt');
+        });
+
+        test('call() records the timestamp when stopping the log stream fails', async () => {
+            const streamedLog = newStreamedLog(redirectedAt);
+            streamedLog.stop.mockRejectedValue(new Error('boom'));
+            getStreamedLogSpy.mockResolvedValue(streamedLog as any);
+            const { actor } = await newInitializedActor();
+
+            await expect(actor.call(actId, input, { runName })).rejects.toThrow('boom');
+
+            expect((await getRegistry(actor))!.runs[nameKey].lastRedirectedLogAt).toBe(redirectedAt);
+        });
+
+        test('concurrent calls with the same run name redirect the log of the run once', async () => {
+            const streamedLog = newStreamedLog();
+            getStreamedLogSpy.mockResolvedValue(streamedLog as any);
+            const { actor } = await newInitializedActor();
+            // The run finishes only once all the calls wait for it, so the first redirect is still active then.
+            const allWaiting = Promise.withResolvers<void>();
+            waitForFinishSpy.mockImplementation(async () => {
+                if (waitForFinishSpy.mock.calls.length === 3) allWaiting.resolve();
+                await allWaiting.promise;
+                return finishedRun;
+            });
+
+            await Promise.all([1, 2, 3].map(async () => actor.call(actId, input, { runName })));
+            expect(getStreamedLogSpy).toBeCalledTimes(1);
+
+            // Once the redirect ended, a later call redirects the log again.
+            await actor.call(actId, input, { runName });
+            expect(getStreamedLogSpy).toBeCalledTimes(2);
+        });
+
+        test('concurrent calls for a recorded run that already finished redirect the rest of its log once', async () => {
+            await storeNamedRun();
+            getStreamedLogSpy.mockResolvedValue(newStreamedLog() as any);
+            getSpy.mockResolvedValue(finishedRun);
+            const { actor } = await newInitializedActor();
+
+            const runs = await Promise.all([1, 2].map(async () => actor.call(actId, input, { runName })));
+
+            expect(runs).toEqual([finishedRun, finishedRun]);
+            expect(getStreamedLogSpy).toBeCalledTimes(1);
+        });
+
+        test('a call without a log does not keep a concurrent call from redirecting the log', async () => {
+            getStreamedLogSpy.mockResolvedValue(newStreamedLog() as any);
+            const { actor } = await newInitializedActor();
+
+            const bothWaiting = Promise.withResolvers<void>();
+            waitForFinishSpy.mockImplementation(async () => {
+                if (waitForFinishSpy.mock.calls.length === 2) bothWaiting.resolve();
+                await bothWaiting.promise;
+                return finishedRun;
+            });
+
+            await Promise.all([
+                actor.call(actId, input, { runName, log: null }),
+                actor.call(actId, input, { runName }),
+            ]);
+
+            expect(getStreamedLogSpy).toBeCalledTimes(1);
+        });
+
+        test('call() with an implicit run name records the timestamp of the last redirected log message', async () => {
+            getStreamedLogSpy.mockResolvedValue(newStreamedLog(redirectedAt) as any);
+            const { actor } = createIsolatedActor({
+                config: new Configuration({ autoMemoizeChildRuns: true }),
+                storageClient: storage,
+            });
+            await actor.init({ gracefulShutdown: false });
+
+            await actor.call(actId, input);
+
+            const [[implicitKey, record]] = Object.entries((await getRegistry(actor))!.runs);
+            expect(implicitKey).toMatch(/^implicit:/);
+            expect(record.lastRedirectedLogAt).toBe(redirectedAt);
+        });
+
+        test('a `null` timestamp, as another SDK may store it, is the same as none', async () => {
+            await storeNamedRun();
+            const registry = (await getRegistry(newActor()))!;
+            registry.runs[nameKey].lastRedirectedLogAt = null;
+            await storeRegistry(registry);
+            const { actor } = await newInitializedActor();
+
+            await actor.call(actId, input, { runName });
+
+            expect(getStreamedLogSpy).toBeCalledWith({ toLog: undefined, since: undefined, signal: undefined });
+        });
+
+        test('init() throws when the recorded timestamp is malformed', async () => {
+            await storeRegistry({ runs: { [key]: { ...recorded, lastRedirectedLogAt: 'yesterday' } } });
+
+            await expect(newActor().init()).rejects.toThrow(/APIFY_ACTOR_CHILD_RUNS.*malformed/);
         });
     });
 
@@ -1100,6 +1354,99 @@ describe('child run tracking', () => {
         test('a call with a run name throws before init()', async () => {
             await expect(newActor().start(actId, input, { runName })).rejects.toThrow(/starts in `Actor.init\(\)`/);
             expect(startSpy).not.toBeCalled();
+        });
+    });
+
+    describe('autoMemoizeChildRuns', () => {
+        const newMemoizingActor = async (options: InitOptions = {}) => {
+            const config = new Configuration({ autoMemoizeChildRuns: true });
+            const { actor } = createIsolatedActor({ config, storageClient: storage });
+            await actor.init({ gracefulShutdown: false, ...options });
+            return actor;
+        };
+
+        beforeEach(() => {
+            getSpy.mockImplementation(async function (this: RunClient) {
+                return { ...startedRun, id: this.id! };
+            });
+        });
+
+        test('identical calls resolve to one run, and calls with a run name or a different input start new runs', async () => {
+            const actor = await newMemoizingActor();
+            startRuns('a', 'b', 'c');
+
+            expect((await actor.start(actId, input)).id).toBe('a');
+            expect((await actor.start(actId, input)).id).toBe('a');
+            expect((await actor.start(actId, input, { runName: 'second' })).id).toBe('b');
+            expect((await actor.start(actId, { foo: 'baz' })).id).toBe('c');
+
+            expect(startSpy).toBeCalledTimes(3);
+        });
+
+        test('the run is recorded under the first 63 characters of its checksum', async () => {
+            const actor = await newMemoizingActor();
+
+            await actor.start(actId, input);
+
+            const checksum = createHash('sha256')
+                .update('{"id":"some-act-id","input":{"foo":"bar"},"type":"actor"}')
+                .digest('hex');
+            expect(await getRegistry(actor)).toEqual({
+                runs: { [`implicit:${checksum.slice(0, 63)}`]: { ...recorded, checksum } },
+            });
+        });
+
+        test('a call resolves to the run recorded by an earlier process', async () => {
+            await (await newMemoizingActor()).start(actId, input);
+            const actor = await newMemoizingActor();
+
+            expect((await actor.start(actId, input)).id).toBe(startedRun.id);
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('is turned on by the `APIFY_AUTO_MEMOIZE_CHILD_RUNS` environment variable', async () => {
+            vitest.stubEnv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true');
+            onTestFinished(() => {
+                vitest.unstubAllEnvs();
+            });
+            const { actor } = await newInitializedActor();
+
+            await actor.start(actId, input);
+            await actor.start(actId, input);
+
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('childRuns() does not return the implicit run name', async () => {
+            const actor = await newMemoizingActor();
+            await actor.start(actId, input);
+
+            expect((await actor.childRuns()).map((c) => c.runName)).toEqual([undefined]);
+        });
+
+        test.each([
+            ['a stream', Readable.from(['{}']), undefined],
+            ['a string without a JSON content type', '{}', undefined],
+            ['a non-JSON content type', Buffer.from('foo'), 'text/plain'],
+        ])('an input that is %s throws, and nothing starts', async (_, nonJsonInput, contentType) => {
+            const actor = await newMemoizingActor();
+
+            await expect(actor.start(actId, nonJsonInput as ActorInput, { contentType })).rejects.toThrow(
+                new TypeError(
+                    'An implicit run name needs a JSON input. Pass a `runName`, or turn `autoMemoizeChildRuns` off.',
+                ),
+            );
+            expect(startSpy).not.toBeCalled();
+        });
+
+        test('init() throws with `trackChildRuns: false`', async () => {
+            const config = new Configuration({ autoMemoizeChildRuns: true });
+            const { actor } = createIsolatedActor({ config, storageClient: storage });
+
+            await expect(actor.init({ trackChildRuns: false })).rejects.toThrow(
+                '`autoMemoizeChildRuns` requires child run tracking',
+            );
+            expect(actor.initialized).toBe(false);
         });
     });
 });

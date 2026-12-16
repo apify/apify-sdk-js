@@ -114,6 +114,18 @@ Note that:
 - Reusing a run name for a different Actor, task, input, `build`, `forcePermissionLevel` or `webhooks` throws, so keep the input the same in every process, without values like the current time.
 - Concurrent calls with the same run name in one process, for example from `Promise.all()`, start only one run.
 
+## Redirecting the log of a child run
+
+`Actor.call()` and `Actor.callTask()` redirect the log of the child run to the log of your run while they wait for it. For a call with a `runName`, the SDK records the timestamp of the last redirected log message with the child run, at every `persistState` event and when the call returns. A later call that returns the recorded run, for example after a migration, continues the redirect 1 ms after that timestamp. Your log then also gets the lines the child run logged while no process of your run was redirecting its log.
+
+Note that:
+
+- A recorded run whose log wasn't redirected yet gets its whole log redirected.
+- Concurrent calls that return the same run in one process redirect its log only once.
+- A recorded run that has already finished gets the rest of its log redirected, and the call returns it without waiting.
+- A line logged in the same millisecond as the last redirected one, but not redirected before the process ended, is skipped.
+- A process that ends without a `persistState` event, for example after a crash, doesn't record its last lines, so the next process redirects them again.
+
 ## Turning tracking off
 
 Recording the child runs costs key-value store writes. If your Actor starts many child runs and doesn't need the features above, turn the tracking off with `Actor.init({ trackChildRuns: false })`. `Actor.childRuns()`, `abortWithParent`, `maxConcurrentChildRuns` and `runName` then throw.
