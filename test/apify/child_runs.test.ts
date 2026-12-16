@@ -1189,6 +1189,15 @@ describe('child run tracking', () => {
             expect(startSpy).toBeCalledTimes(1);
         });
 
+        test('a call without an input gets an implicit run name, whatever its content type', async () => {
+            const actor = await newMemoizingActor();
+
+            await actor.start(actId, undefined, { contentType: 'text/plain' });
+            await actor.start(actId, undefined, { contentType: 'text/plain' });
+
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
         test('childRuns() does not return the implicit run name', async () => {
             const actor = await newMemoizingActor();
             await actor.start(actId, input);
@@ -1202,12 +1211,6 @@ describe('child run tracking', () => {
             [
                 'a binary input with a non-JSON content type',
                 Buffer.from('foo'),
-                'text/plain',
-                'the content type of the input is "text/plain"',
-            ],
-            [
-                'no input with a non-JSON content type',
-                undefined,
                 'text/plain',
                 'the content type of the input is "text/plain"',
             ],

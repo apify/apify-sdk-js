@@ -93,11 +93,10 @@ const withoutNullFields = (object: object) =>
  * Returns the JSON document that `apify-client` sends for `input`, or why it does not send it as JSON. A string or
  * binary input counts as JSON only under a JSON content type.
  */
-const toJsonInput = (input: unknown, contentType: string | undefined): { json: unknown } | { notJson: string } => {
+const toJsonInput = (input: {}, contentType: string | undefined): { json: unknown } | { notJson: string } => {
     if (contentType && !contentType.toLowerCase().includes('application/json')) {
         return { notJson: `the content type of the input is "${contentType}"` };
     }
-    if (input == null) return { json: undefined };
     if (typeof (input as Partial<Readable>).pipe === 'function') return { notJson: 'the input is a stream' };
     if (typeof input === 'string' || input instanceof ArrayBuffer || ArrayBuffer.isView(input)) {
         if (!contentType) {
@@ -126,7 +125,7 @@ const checksumRequest = (
     const { build, contentType, forcePermissionLevel, webhooks } = options;
     const request: Record<string, unknown> = { id, type };
 
-    const jsonInput = toJsonInput(input, contentType);
+    const jsonInput = input == null ? { json: undefined } : toJsonInput(input, contentType);
     if ('notJson' in jsonInput) {
         if (requireJsonInput) {
             throw new TypeError(
