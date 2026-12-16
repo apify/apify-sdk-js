@@ -90,18 +90,25 @@ const withoutNullFields = (object: object) =>
     Object.fromEntries(Object.entries(object).filter(([, value]) => value != null));
 
 /**
- * Returns the JSON document that `apify-client` sends for `input`, or `undefined` if it does not send it as JSON. A
- * string or binary input counts as JSON only under a JSON content type.
+ * Returns the JSON document that `apify-client` sends for `input`, or why it does not send it as JSON. A string or
+ * binary input counts as JSON only under a JSON content type.
  */
-const toJsonInput = (input: {}, contentType: string | undefined): { json: unknown } | undefined => {
-    if (contentType && !contentType.toLowerCase().includes('application/json')) return undefined;
-    if (typeof (input as Partial<Readable>).pipe === 'function') return undefined;
+const toJsonInput = (input: unknown, contentType: string | undefined): { json: unknown } | { notJson: string } => {
+    if (contentType && !contentType.toLowerCase().includes('application/json')) {
+        return { notJson: `the content type of the input is "${contentType}"` };
+    }
+    if (input == null) return { json: undefined };
+    if (typeof (input as Partial<Readable>).pipe === 'function') return { notJson: 'the input is a stream' };
     if (typeof input === 'string' || input instanceof ArrayBuffer || ArrayBuffer.isView(input)) {
-        if (!contentType) return undefined;
+        if (!contentType) {
+            return {
+                notJson: `the input is ${typeof input === 'string' ? 'a string' : 'binary data'} without a content type`,
+            };
+        }
         try {
             return { json: JSON.parse(typeof input === 'string' ? input : new TextDecoder().decode(input)) };
-        } catch {
-            return undefined;
+        } catch (error) {
+            return { notJson: `the input is not valid JSON (${(error as Error).message})` };
         }
     }
     return { json: input };
@@ -109,22 +116,27 @@ const toJsonInput = (input: {}, contentType: string | undefined): { json: unknow
 
 /**
  * Hashes the Actor or task, the input, and the `build`, `forcePermissionLevel` and `webhooks` options, as
- * `apify-client` sends them. An input that is not sent as JSON is left out, or throws without `runName`, since an
- * implicit run name would then map calls with different inputs to one run.
+ * `apify-client` sends them. An input that is not sent as JSON is left out, or throws with `requireJsonInput`, which an
+ * implicit run name needs, since it would otherwise map calls with different inputs to one run.
  */
-const checksumRequest = ({ type, id, input, options }: ChildRunRequest, runName?: string) => {
+const checksumRequest = (
+    { type, id, input, options }: ChildRunRequest,
+    { runName, requireJsonInput = false }: { runName?: string; requireJsonInput?: boolean },
+) => {
     const { build, contentType, forcePermissionLevel, webhooks } = options;
     const request: Record<string, unknown> = { id, type };
 
-    const jsonInput = input == null ? { json: undefined } : toJsonInput(input, contentType);
-    if (!jsonInput) {
-        if (runName == null) {
+    const jsonInput = toJsonInput(input, contentType);
+    if ('notJson' in jsonInput) {
+        if (requireJsonInput) {
             throw new TypeError(
-                'An implicit run name needs a JSON input. Pass a `runName`, or turn `autoMemoizeChildRuns` off.',
+                `An implicit run name needs a JSON input, but ${jsonInput.notJson}. Pass a \`runName\`, or turn ` +
+                    '`autoMemoizeChildRuns` off.',
             );
         }
         log.warning(
-            `The input of child run "${runName}" is not JSON, so it could not be checked against the recorded run.`,
+            `The input of child run "${runName}" is not JSON (${jsonInput.notJson}), so it could not be checked ` +
+                'against the recorded run.',
         );
     } else if (jsonInput.json != null) {
         request.input = jsonInput.json;
@@ -240,10 +252,11 @@ export class ChildRunTracker {
         await this.load();
         if (runName == null && !this.autoMemoize) return this.startAndRecord(client, abortWithParent, start);
 
-        const checksum = checksumRequest(request, runName);
+        const isImplicit = runName == null;
+        const checksum = checksumRequest(request, { runName, requireJsonInput: isImplicit });
         // An implicit run name has the format of an explicit one, which allows 63 characters.
         const name = runName ?? checksum.slice(0, 63);
-        const key = (runName == null ? IMPLICIT_KEY_PREFIX : NAME_KEY_PREFIX) + name;
+        const key = (isImplicit ? IMPLICIT_KEY_PREFIX : NAME_KEY_PREFIX) + name;
         return this.withNameLock(key, async () => {
             const recorded = this.registry.runs[key];
             if (!recorded) return this.startAndRecord(client, abortWithParent, start, { key, checksum });

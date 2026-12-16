@@ -920,13 +920,27 @@ describe('child run tracking', () => {
             expect(startSpy).toBeCalledTimes(1);
         });
 
-        test.each<[string, (content: string) => ActorInput, string?]>([
-            ['binary data', (content) => Buffer.from(content), 'text/plain'],
-            ['binary data without a content type', (content) => Buffer.from(JSON.stringify({ content }))],
-            ['binary data that is not valid JSON', (content) => Buffer.from(content), 'application/json'],
+        test.each<[string, (content: string) => ActorInput, string, string?]>([
+            [
+                'binary data',
+                (content) => Buffer.from(content),
+                'the content type of the input is "text/plain"',
+                'text/plain',
+            ],
+            [
+                'binary data without a content type',
+                (content) => Buffer.from(JSON.stringify({ content })),
+                'the input is binary data without a content type',
+            ],
+            [
+                'binary data that is not valid JSON',
+                (content) => Buffer.from(content),
+                'the input is not valid JSON (',
+                'application/json',
+            ],
             // Not an `ActorInput`, but `apify-client` sends a stream as it is.
-            ['a stream', (content) => Readable.from([content]) as unknown as ActorInput],
-        ])('an input that is %s is not checked, and a warning says so', async (_, toInput, contentType) => {
+            ['a stream', (content) => Readable.from([content]) as unknown as ActorInput, 'the input is a stream'],
+        ])('an input that is %s is not checked, and a warning says why', async (_, toInput, reason, contentType) => {
             const warningSpy = vitest.spyOn(log, 'warning');
             const { actor } = await newInitializedActor();
             await actor.start(actId, toInput('a'), { runName, contentType });
@@ -935,7 +949,7 @@ describe('child run tracking', () => {
 
             expect(startSpy).toBeCalledTimes(1);
             expect(warningSpy).toBeCalledWith(
-                `The input of child run "${runName}" is not JSON, so it could not be checked against the recorded run.`,
+                expect.stringContaining(`The input of child run "${runName}" is not JSON (${reason}`),
             );
         });
 
@@ -1129,6 +1143,18 @@ describe('child run tracking', () => {
             expect(startSpy).toBeCalledTimes(3);
         });
 
+        test.each([
+            ['start', () => startSpy],
+            ['startTask', () => taskStartSpy],
+        ] as const)('concurrent identical %s() calls start one run', async (method, spy) => {
+            const actor = await newMemoizingActor();
+
+            const runs = await Promise.all([actor[method](actId, input), actor[method](actId, input)]);
+
+            expect(runs.map(({ id }) => id)).toEqual([startedRun.id, startedRun.id]);
+            expect(spy()).toBeCalledTimes(1);
+        });
+
         test('the run is recorded under the first 63 characters of its checksum', async () => {
             const actor = await newMemoizingActor();
 
@@ -1171,15 +1197,27 @@ describe('child run tracking', () => {
         });
 
         test.each([
-            ['a stream', Readable.from(['{}']), undefined],
-            ['a string without a JSON content type', '{}', undefined],
-            ['a non-JSON content type', Buffer.from('foo'), 'text/plain'],
-        ])('an input that is %s throws, and nothing starts', async (_, nonJsonInput, contentType) => {
+            ['a stream input', Readable.from(['{}']), undefined, 'the input is a stream'],
+            ['a string input without a content type', '{}', undefined, 'the input is a string without a content type'],
+            [
+                'a binary input with a non-JSON content type',
+                Buffer.from('foo'),
+                'text/plain',
+                'the content type of the input is "text/plain"',
+            ],
+            [
+                'no input with a non-JSON content type',
+                undefined,
+                'text/plain',
+                'the content type of the input is "text/plain"',
+            ],
+        ])('%s throws, and nothing starts', async (_, nonJsonInput, contentType, reason) => {
             const actor = await newMemoizingActor();
 
             await expect(actor.start(actId, nonJsonInput as ActorInput, { contentType })).rejects.toThrow(
                 new TypeError(
-                    'An implicit run name needs a JSON input. Pass a `runName`, or turn `autoMemoizeChildRuns` off.',
+                    `An implicit run name needs a JSON input, but ${reason}. Pass a \`runName\`, or turn ` +
+                        '`autoMemoizeChildRuns` off.',
                 ),
             );
             expect(startSpy).not.toBeCalled();
