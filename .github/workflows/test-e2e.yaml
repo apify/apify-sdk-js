@@ -59,7 +59,7 @@ jobs:
                   fetch-depth: 2
 
             # The checkout is the merge commit of the pull request, whose first parent is the base branch.
-            - name: Get changed files that affect the E2E tests on the Actor runtime
+            - name: Check whether the pull request changes files that affect the E2E tests on the Actor runtime
               id: changed-files
               run: |
                   if git diff --quiet HEAD^1 HEAD -- .github/workflows/test-e2e.yaml package.json test/e2e; then
