@@ -175,6 +175,7 @@ export const apifyConfigFields = {
     actorPricingInfo: field(z.string().optional(), 'APIFY_ACTOR_PRICING_INFO'),
     chargedEventCounts: field(z.string().optional(), 'APIFY_CHARGED_ACTOR_EVENT_COUNTS'),
     actorStoragesJson: field(z.string().optional(), 'ACTOR_STORAGES_JSON'),
+    autoMemoizeChildRuns: field(coerceBoolean.default(false), 'APIFY_AUTO_MEMOIZE_CHILD_RUNS'),
     // Grab-bag of ApifyClient constructor options; the `storageDir` key is
     // pulled out separately for local storage emulation, the rest is spread
     // into `new ApifyClient({...})` in `Actor.newClient()`. No env var alias.
@@ -275,6 +276,7 @@ export interface Configuration extends ApifyResolvedConfigValues {}
  * `standbyUrl` | `ACTOR_STANDBY_URL` | -
  * `chromeExecutablePath` | `APIFY_CHROME_EXECUTABLE_PATH` | -
  * `defaultBrowserPath` | `APIFY_DEFAULT_BROWSER_PATH` | -
+ * `autoMemoizeChildRuns` | `APIFY_AUTO_MEMOIZE_CHILD_RUNS` | `false`
  */
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging
 export class Configuration extends CoreConfiguration {

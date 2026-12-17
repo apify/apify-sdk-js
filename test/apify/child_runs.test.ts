@@ -920,13 +920,27 @@ describe('child run tracking', () => {
             expect(startSpy).toBeCalledTimes(1);
         });
 
-        test.each<[string, (content: string) => ActorInput, string?]>([
-            ['binary data', (content) => Buffer.from(content), 'text/plain'],
-            ['binary data without a content type', (content) => Buffer.from(JSON.stringify({ content }))],
-            ['binary data that is not valid JSON', (content) => Buffer.from(content), 'application/json'],
+        test.each<[string, (content: string) => ActorInput, string, string?]>([
+            [
+                'binary data',
+                (content) => Buffer.from(content),
+                'the content type of the input is "text/plain"',
+                'text/plain',
+            ],
+            [
+                'binary data without a content type',
+                (content) => Buffer.from(JSON.stringify({ content })),
+                'the input is binary data without a content type',
+            ],
+            [
+                'binary data that is not valid JSON',
+                (content) => Buffer.from(content),
+                'the input is not valid JSON (',
+                'application/json',
+            ],
             // Not an `ActorInput`, but `apify-client` sends a stream as it is.
-            ['a stream', (content) => Readable.from([content]) as unknown as ActorInput],
-        ])('an input that is %s is not checked, and a warning says so', async (_, toInput, contentType) => {
+            ['a stream', (content) => Readable.from([content]) as unknown as ActorInput, 'the input is a stream'],
+        ])('an input that is %s is not checked, and a warning says why', async (_, toInput, reason, contentType) => {
             const warningSpy = vitest.spyOn(log, 'warning');
             const { actor } = await newInitializedActor();
             await actor.start(actId, toInput('a'), { runName, contentType });
@@ -935,7 +949,7 @@ describe('child run tracking', () => {
 
             expect(startSpy).toBeCalledTimes(1);
             expect(warningSpy).toBeCalledWith(
-                `The input of child run "${runName}" is not JSON, so it could not be checked against the recorded run.`,
+                expect.stringContaining(`The input of child run "${runName}" is not JSON (${reason}`),
             );
         });
 
@@ -1100,6 +1114,126 @@ describe('child run tracking', () => {
         test('a call with a run name throws before init()', async () => {
             await expect(newActor().start(actId, input, { runName })).rejects.toThrow(/starts in `Actor.init\(\)`/);
             expect(startSpy).not.toBeCalled();
+        });
+    });
+
+    describe('autoMemoizeChildRuns', () => {
+        const newMemoizingActor = async (options: InitOptions = {}) => {
+            const config = new Configuration({ autoMemoizeChildRuns: true });
+            const { actor } = createIsolatedActor({ config, storageClient: storage });
+            await actor.init({ gracefulShutdown: false, ...options });
+            return actor;
+        };
+
+        beforeEach(() => {
+            getSpy.mockImplementation(async function (this: RunClient) {
+                return { ...startedRun, id: this.id! };
+            });
+        });
+
+        test('identical calls resolve to one run, and calls with a run name or a different input start new runs', async () => {
+            const actor = await newMemoizingActor();
+            startRuns('a', 'b', 'c');
+
+            expect((await actor.start(actId, input)).id).toBe('a');
+            expect((await actor.start(actId, input)).id).toBe('a');
+            expect((await actor.start(actId, input, { runName: 'second' })).id).toBe('b');
+            expect((await actor.start(actId, { foo: 'baz' })).id).toBe('c');
+
+            expect(startSpy).toBeCalledTimes(3);
+        });
+
+        test.each([
+            ['start', () => startSpy],
+            ['startTask', () => taskStartSpy],
+        ] as const)('concurrent identical %s() calls start one run', async (method, spy) => {
+            const actor = await newMemoizingActor();
+
+            const runs = await Promise.all([actor[method](actId, input), actor[method](actId, input)]);
+
+            expect(runs.map(({ id }) => id)).toEqual([startedRun.id, startedRun.id]);
+            expect(spy()).toBeCalledTimes(1);
+        });
+
+        test('the run is recorded under the first 63 characters of its checksum', async () => {
+            const actor = await newMemoizingActor();
+
+            await actor.start(actId, input);
+
+            const checksum = createHash('sha256')
+                .update('{"id":"some-act-id","input":{"foo":"bar"},"type":"actor"}')
+                .digest('hex');
+            expect(await getRegistry(actor)).toEqual({
+                runs: { [`implicit:${checksum.slice(0, 63)}`]: { ...recorded, checksum } },
+            });
+        });
+
+        test('a call resolves to the run recorded by an earlier process', async () => {
+            await (await newMemoizingActor()).start(actId, input);
+            const actor = await newMemoizingActor();
+
+            expect((await actor.start(actId, input)).id).toBe(startedRun.id);
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('is turned on by the `APIFY_AUTO_MEMOIZE_CHILD_RUNS` environment variable', async () => {
+            vitest.stubEnv('APIFY_AUTO_MEMOIZE_CHILD_RUNS', 'true');
+            onTestFinished(() => {
+                vitest.unstubAllEnvs();
+            });
+            const { actor } = await newInitializedActor();
+
+            await actor.start(actId, input);
+            await actor.start(actId, input);
+
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('a call without an input gets an implicit run name, whatever its content type', async () => {
+            const actor = await newMemoizingActor();
+
+            await actor.start(actId, undefined, { contentType: 'text/plain' });
+            await actor.start(actId, undefined, { contentType: 'text/plain' });
+
+            expect(startSpy).toBeCalledTimes(1);
+        });
+
+        test('childRuns() does not return the implicit run name', async () => {
+            const actor = await newMemoizingActor();
+            await actor.start(actId, input);
+
+            expect((await actor.childRuns()).map((c) => c.runName)).toEqual([undefined]);
+        });
+
+        test.each([
+            ['a stream input', Readable.from(['{}']), undefined, 'the input is a stream'],
+            ['a string input without a content type', '{}', undefined, 'the input is a string without a content type'],
+            [
+                'a binary input with a non-JSON content type',
+                Buffer.from('foo'),
+                'text/plain',
+                'the content type of the input is "text/plain"',
+            ],
+        ])('%s throws, and nothing starts', async (_, nonJsonInput, contentType, reason) => {
+            const actor = await newMemoizingActor();
+
+            await expect(actor.start(actId, nonJsonInput as ActorInput, { contentType })).rejects.toThrow(
+                new TypeError(
+                    `An implicit run name needs a JSON input, but ${reason}. Pass a \`runName\`, or turn ` +
+                        '`autoMemoizeChildRuns` off.',
+                ),
+            );
+            expect(startSpy).not.toBeCalled();
+        });
+
+        test('init() throws with `trackChildRuns: false`', async () => {
+            const config = new Configuration({ autoMemoizeChildRuns: true });
+            const { actor } = createIsolatedActor({ config, storageClient: storage });
+
+            await expect(actor.init({ trackChildRuns: false })).rejects.toThrow(
+                '`autoMemoizeChildRuns` requires child run tracking',
+            );
+            expect(actor.initialized).toBe(false);
         });
     });
 });

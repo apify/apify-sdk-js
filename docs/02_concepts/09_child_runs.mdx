@@ -114,8 +114,38 @@ Note that:
 - Reusing a run name for a different Actor, task, input, `build`, `forcePermissionLevel` or `webhooks` throws, so keep the input the same in every process, without values like the current time.
 - Concurrent calls with the same run name in one process, for example from `Promise.all()`, start only one run.
 
+### Implicit run names
+
+The `autoMemoizeChildRuns` option of <ApiLink to="class/Configuration">`Configuration`</ApiLink>, or the `APIFY_AUTO_MEMOIZE_CHILD_RUNS` environment variable, gives every call without a `runName` an implicit run name. The SDK derives it from the Actor or task, the input, and the `build`, `forcePermissionLevel` and `webhooks` options. Identical calls then return the same child run, without naming each call.
+
+```javascript
+import { Actor } from 'apify';
+
+const actor = new Actor({ autoMemoizeChildRuns: true });
+await actor.init();
+
+const input = { startUrls: [{ url: 'https://crawlee.dev' }] };
+
+// Both calls have the same Actor, input and options, so they return the same child run.
+const first = await actor.start('apify/website-content-crawler', input);
+const second = await actor.start('apify/website-content-crawler', input);
+console.log(first.id === second.id); // true
+
+// An explicit run name starts a separate run.
+const third = await actor.start('apify/website-content-crawler', input, { runName: 'second-crawl' });
+console.log(first.id === third.id); // false
+
+await actor.exit();
+```
+
+Note that:
+
+- The option is off by default. With the option on, code that makes the same call twice on purpose, such as a retry loop, gets the first run back, including a failed one. To start a second identical run, pass a `runName`.
+- Other options, such as `memory`, `timeout` or `maxTotalChargeUsd`, aren't part of the implicit run name, so a retry with more memory gets the first run back too.
+- A call with an implicit run name needs a JSON input, and any other input, such as a stream, throws a `TypeError`.
+
 ## Turning tracking off
 
-Recording the child runs costs key-value store writes. If your Actor starts many child runs and doesn't need the features above, turn the tracking off with `Actor.init({ trackChildRuns: false })`. `Actor.childRuns()`, `abortWithParent`, `maxConcurrentChildRuns` and `runName` then throw.
+Recording the child runs costs key-value store writes. If your Actor starts many child runs and doesn't need the features above, turn the tracking off with `Actor.init({ trackChildRuns: false })`. `Actor.childRuns()`, `abortWithParent`, `maxConcurrentChildRuns`, `runName` and `autoMemoizeChildRuns` then throw.
 
 Once your run records more than 50 child runs, the SDK logs a warning. To mute it, pass `disableExcessiveChildRunWarning: true` to `Actor.init()`.

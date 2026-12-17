@@ -222,6 +222,9 @@ export interface ChildRunOptions {
      * nothing is recorded under the name, or the recorded run is not found. Reusing the name for a different Actor,
      * task, input, `build`, `forcePermissionLevel` or `webhooks` throws. An input that is not JSON, such as a stream,
      * or a string or `Buffer` without a JSON `contentType`, is not checked, and a warning is logged.
+     *
+     * With the `autoMemoizeChildRuns` configuration option, a call without a run name gets an implicit one derived from
+     * the Actor or task, the input and the checked run options, and its input must be JSON.
      */
     runName?: string;
 }
@@ -587,7 +590,7 @@ export class Actor<Data extends Dictionary = Dictionary> {
             );
         }
 
-        this.#childRunTracker.configure(options);
+        this.#childRunTracker.configure({ ...options, autoMemoizeChildRuns: this.configuration.autoMemoizeChildRuns });
         this.initialized = true;
 
         checkCrawleeVersion();
