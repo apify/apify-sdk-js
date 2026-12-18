@@ -9,10 +9,6 @@ on:
         # Runs at 2 am every day
         - cron: '0 2 * * *'
 
-concurrency:
-    group: ${{ github.workflow }}-${{ github.ref }}
-    cancel-in-progress: true
-
 jobs:
     build_and_test:
         name: Build & Test
@@ -26,13 +22,13 @@ jobs:
               uses: actions/checkout@v7.0.1
 
             - name: Use Node.js
-              uses: actions/setup-node@v7.1.0
+              uses: actions/setup-node@v7.2.0
               with:
                   node-version: 26
                   check-latest: true
 
             - name: Install pnpm and dependencies
-              uses: apify/actions/pnpm-install@v1.9.0
+              uses: apify/actions/pnpm-install@v1.17.0
 
             - name: Build
               run: pnpm ci:build
@@ -40,4 +36,6 @@ jobs:
             - name: Test
               run: pnpm test:e2e
               env:
-                  APIFY_TOKEN: ${{ secrets.APIFY_SCRAPER_TESTS_API_TOKEN }}
+                  TESTER_APIFY_TOKEN: ${{ secrets.APIFY_SCRAPER_TESTS_API_TOKEN }}
+                  # The `local` runs happen in the Actors' own images
+                  APIFY_LOCAL_RUNS_ON: platform

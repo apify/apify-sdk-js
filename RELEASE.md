@@ -5,8 +5,8 @@ release lines:
 
 | line | branch | stable dist-tag | canary dist-tag |
 |---|---|---|---|
-| v4 (current development) | `master` | `latest` (from 4.0.0 on) | `next-v4` now, `next` once 4.0.0 is stable |
-| v3 (maintenance) | `3.x` | `latest` until 4.0.0 ships, then `latest-v3` | `next-v3` |
+| v4 (current development) | `master` | `latest` | `next` |
+| v3 (maintenance) | `3.x` | `latest-v3` | `next-v3` |
 
 Release candidates for the next major are published from `master` under the `rc` dist-tag.
 Canary versions always keep the `-beta.N` suffix regardless of the dist-tag they ship under.
@@ -16,18 +16,18 @@ Canary versions always keep the `-beta.N` suffix regardless of the dist-tag they
 Every push to `master` or `3.x` (not a `docs:` commit) runs the `publish` job in
 `test-and-release.yaml`, which dispatches `publish-to-npm.yaml` with the branch's canary
 dist-tag. The version comes from the `git-cliff-release` action (`release_type: prerelease`,
-registry-derived `-beta.N` counter; on master the `premajor_version` input pins the base to
-the next major). No commit or git tag is created for canaries.
+registry-derived `-beta.N` counter). No commit or git tag is created for canaries.
 
 ## Stable releases
 
 Trigger `release.yaml` manually via `workflow_dispatch` **from the branch you want to
 release**:
 
-- `master` + `release_type: auto` (or `custom` `4.0.0`) is how `4.0.0` goes out — git-cliff
-  derives the version, commits the changelog, creates the GitHub release, and publishes
-  with `tag: latest`.
-- `3.x` ships v3 maintenance releases (keeps `latest` until 4.0.0, then `latest-v3`).
+- `master` ships v4 releases. git-cliff derives the version, commits the changelog, creates
+  the GitHub release, and publishes with `tag: latest`. `4.0.0` went out with
+  `release_type: major`, since the docs snapshot only runs for `minor`/`major`.
+- `3.x` ships v3 maintenance releases. Its stable releases publish under `latest-v3`, which
+  `publish-to-npm.yaml` defaults to on that branch.
 
 On minor/major releases from `master`, the `version_docs` job snapshots the current docs
 into `website/versioned_docs`. The job never runs for maintenance branches — it checks out
@@ -35,8 +35,8 @@ the default branch.
 
 ## RC releases
 
-Dispatch `publish-to-npm.yaml` from `master` with `tag: rc`. This publishes `4.0.0-rc.N`
-under the `rc` dist-tag and pushes a `v4.0.0-rc.N` git tag; no commit lands on the branch.
+Dispatch `publish-to-npm.yaml` from `master` with `tag: rc`. This publishes `5.0.0-rc.N`
+under the `rc` dist-tag and pushes a `v5.0.0-rc.N` git tag; no commit lands on the branch.
 
 ## 4.0.0 release day
 
