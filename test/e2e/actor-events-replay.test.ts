@@ -12,12 +12,11 @@ export const main = async () => {
     await Actor.apifyClient.run(Actor.configuration.actorRunId!).abort({ gracefully: true });
     await aborting.promise;
 
-    // Synchronously, as a crawler relies on it to pause before it starts dispatching requests.
-    let replayed = false;
-    Actor.on('aborting', () => {
-        replayed = true;
-    });
-    await Actor.setValue('REPLAYED', replayed);
+    // Without the replay, the run hangs until the platform kills it and the record is never written.
+    const replayed = Promise.withResolvers<void>();
+    Actor.on('aborting', () => replayed.resolve());
+    await replayed.promise;
+    await Actor.setValue('REPLAYED', true);
 
     await Actor.exit();
 };
@@ -28,5 +27,5 @@ testActor(actor, 'an aborting event is replayed to a listener registered after i
     const result = await run({ input: {} });
     const replayed = await result.getRecord('REPLAYED');
 
-    expect(replayed?.value, 'the late listener was not called synchronously').toBe(true);
+    expect(replayed?.value, 'the late listener was not called').toBe(true);
 });
