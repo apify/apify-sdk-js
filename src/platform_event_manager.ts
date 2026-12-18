@@ -32,6 +32,12 @@ const PLATFORM_EVENT_NAMES = new Set<string>([
 ]);
 
 /**
+ * Events announcing the fate of the run, replayed to listeners registered after them. The platform sends them as soon
+ * as the connection opens, while crawlers subscribe only once they start running (apify/crawlee#3146).
+ */
+const REPLAYED_EVENT_NAMES = new Set<string>([ACTOR_EVENT_NAMES.MIGRATING, ACTOR_EVENT_NAMES.ABORTING]);
+
+/**
  * Delays between reconnection attempts, mirroring the Python `websockets` library
  * (see RFC 6455, section 7.2.3): a random initial delay, then exponential growth up to a cap.
  */
@@ -104,8 +110,11 @@ export class PlatformEventManager extends EventManager {
 
     readonly #internalListeners: Partial<Record<string, (...args: any[]) => unknown>>;
 
-    /** Calls of the internal listeners that are still in progress. */
-    readonly #internalListenerCalls = new Set<Promise<unknown>>();
+    /** Calls of the internal and replayed-to listeners that are still in progress. */
+    readonly #listenerCalls = new Set<Promise<unknown>>();
+
+    /** Arguments of the last emission of each of {@link REPLAYED_EVENT_NAMES}. */
+    readonly #replayedEvents = new Map<string, unknown[]>();
 
     /**
      * @param internalListeners Listeners of the SDK itself, kept apart from the ones registered with `on()`, so that
@@ -130,22 +139,30 @@ export class PlatformEventManager extends EventManager {
         }
 
         super.on(event, listener);
+
+        // Synchronously up to the listener's first `await`, so that it runs before whatever follows `on()`.
+        const args = this.#replayedEvents.get(event);
+        if (args) this.#callTracked(listener, args, `Listener of the replayed "${event}" event failed`);
     }
 
     override emit(event: EventTypeName, ...args: unknown[]) {
+        if (REPLAYED_EVENT_NAMES.has(event)) this.#replayedEvents.set(event, args);
+
         super.emit(event, ...args);
 
         const listener = this.#internalListeners[event];
-        if (!listener) return;
+        if (listener) this.#callTracked(listener, args, `Internal listener of the "${event}" event failed`);
+    }
 
+    #callTracked(listener: (...args: any[]) => unknown, args: unknown[], errorMessage: string) {
         const call = (async () => listener(...args))()
-            .catch((err) => this.log.exception(err as Error, `Internal listener of the "${event}" event failed`))
-            .finally(() => this.#internalListenerCalls.delete(call));
-        this.#internalListenerCalls.add(call);
+            .catch((err) => this.log.exception(err as Error, errorMessage))
+            .finally(() => this.#listenerCalls.delete(call));
+        this.#listenerCalls.add(call);
     }
 
     override async waitForAllListenersToComplete() {
-        const [completed] = await Promise.all([super.waitForAllListenersToComplete(), ...this.#internalListenerCalls]);
+        const [completed] = await Promise.all([super.waitForAllListenersToComplete(), ...this.#listenerCalls]);
         return completed;
     }
 
@@ -189,6 +206,8 @@ export class PlatformEventManager extends EventManager {
      * This is automatically called at the end of `Actor.main()`.
      */
     override async close() {
+        this.#replayedEvents.clear();
+
         if (!this.initialized) {
             return;
         }
