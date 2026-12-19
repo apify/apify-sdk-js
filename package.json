@@ -104,19 +104,19 @@
         "lint-staged": "^17.7.0",
         "oxfmt": "0.83.0",
         "oxlint": "1.98.0",
-        "oxlint-tsgolint": "7.0.2009",
+        "oxlint-tsgolint": "7.1.2000",
         "playwright": "^1.66.0",
         "puppeteer": "^26.2.0",
         "rimraf": "^6.1.5",
         "tsx": "^4.23.16",
-        "typescript": "~7.0.2",
+        "typescript": "~7.1.0",
         "vitest": "^5.1.2"
     },
-    "packageManager": "pnpm@12.29.0",
+    "packageManager": "pnpm@12.30.1",
     "devEngines": {
         "packageManager": {
             "name": "pnpm",
-            "version": "12.29.0",
+            "version": "12.30.1",
             "onFail": "warn"
         }
     }
