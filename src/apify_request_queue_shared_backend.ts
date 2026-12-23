@@ -26,6 +26,18 @@ interface CachedRequestInfo {
     wasAlreadyHandled: boolean;
 }
 
+/** Locally buffered queue head item and its parsed lock expiry timestamp (epoch ms). */
+interface HeadItem {
+    id: string;
+    lockExpiresAt?: number;
+}
+
+function parseLockExpiresAt(value?: Date | string): number | undefined {
+    if (value === undefined) return undefined;
+    const ms = value instanceof Date ? value.getTime() : Date.parse(value);
+    return Number.isNaN(ms) ? undefined : ms;
+}
+
 /**
  * Request queue backend safe for multi-consumer scenarios on the Apify platform.
  *
@@ -39,8 +51,8 @@ interface CachedRequestInfo {
  * @internal
  */
 export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
-    /** Ids of requests locked by this client and waiting to be handed out by `fetchNextRequest`. */
-    readonly #headIds: string[] = [];
+    /** Requests locked by this client and waiting to be handed out by `fetchNextRequest`. */
+    readonly #headItems: HeadItem[] = [];
 
     /** Dedup records for requests known to exist on the platform, keyed by id. */
     readonly #cachedRequestInfo = new LruCache<CachedRequestInfo>({ maxLength: MAX_CACHED_REQUESTS });
@@ -109,35 +121,65 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
     }
 
     async fetchNextRequest({ signal }: AbortableOptions = {}): Promise<UpdateRequestSchema | undefined> {
-        const id = await this.#headLock.runExclusive(async () => {
-            await this.ensureHeadIsNonEmpty(signal);
-            return this.#headIds.shift();
-        });
-        if (!id) return undefined;
+        for (;;) {
+            const item = await this.#headLock.runExclusive(async () => {
+                this.pruneExpiredHeadItems();
+                await this.ensureHeadIsNonEmpty(signal);
+                this.pruneExpiredHeadItems();
+                return this.#headItems.shift();
+            });
+            if (!item) return undefined;
 
-        // Head items carry only partial request data (no userData, payload or headers), so the
-        // full record has to be hydrated with a round-trip.
-        let request: UpdateRequestSchema | undefined;
-        try {
-            request = await this.getRequestById(id, signal);
-        } catch (error) {
-            // Still locked by this client, so hand it back instead of waiting out the lock.
-            this.#headIds.unshift(id);
-            throw error;
+            if (item.lockExpiresAt !== undefined) {
+                const remainingMs = item.lockExpiresAt - Date.now();
+                if (remainingMs <= 0) {
+                    log.debug(`Skipping request from queue head whose lock expired (id: ${item.id})`);
+                    continue;
+                }
+                if (remainingMs < (this.#lockSecs * 1000) / 2) {
+                    try {
+                        const prolonged = await this.client.prolongRequestLock(item.id, {
+                            lockSecs: this.#lockSecs,
+                            signal,
+                        });
+                        item.lockExpiresAt =
+                            parseLockExpiresAt(prolonged?.lockExpiresAt) ?? Date.now() + this.#lockSecs * 1000;
+                    } catch (error) {
+                        if (signal?.aborted) throw error;
+                        log.debug(
+                            `Failed to prolong lock for request (id: ${item.id}), skipping: ${(error as Error).message}`,
+                        );
+                        continue;
+                    }
+                }
+            }
+
+            // Head items carry only partial request data (no userData, payload or headers), so the
+            // full record has to be hydrated with a round-trip.
+            let request: UpdateRequestSchema | undefined;
+            try {
+                request = await this.getRequestById(item.id, signal);
+            } catch (error) {
+                // Still locked by this client, so hand it back instead of waiting out the lock.
+                if (item.lockExpiresAt === undefined || item.lockExpiresAt > Date.now()) {
+                    this.#headItems.unshift(item);
+                }
+                throw error;
+            }
+            if (!request) {
+                // The head read can briefly report a request the main table does not serve yet — leave
+                // it out of the local head; it will reappear in a later head read.
+                log.debug(`Request fetched from the queue head was not found (id: ${item.id}), will be retried later`);
+                return undefined;
+            }
+            if (request.handledAt) {
+                // Handled by another client in the meantime.
+                this.cacheRequestInfo(item.id, { wasAlreadyHandled: true });
+                return undefined;
+            }
+            this.#inProgressIds.add(item.id);
+            return request;
         }
-        if (!request) {
-            // The head read can briefly report a request the main table does not serve yet — leave
-            // it out of the local head; it will reappear in a later head read.
-            log.debug(`Request fetched from the queue head was not found (id: ${id}), will be retried later`);
-            return undefined;
-        }
-        if (request.handledAt) {
-            // Handled by another client in the meantime.
-            this.cacheRequestInfo(id, { wasAlreadyHandled: true });
-            return undefined;
-        }
-        this.#inProgressIds.add(id);
-        return request;
     }
 
     async markRequestAsHandled(
@@ -201,24 +243,29 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
 
     async isEmpty(): Promise<boolean> {
         return this.#headLock.runExclusive(async () => {
-            if (this.#headIds.length > 0) return false;
+            this.pruneExpiredHeadItems();
+            if (this.#headItems.length > 0) return false;
             await this.listAndLockHead(1);
-            return this.#headIds.length === 0;
+            this.pruneExpiredHeadItems();
+            return this.#headItems.length === 0;
         });
     }
 
     async isFinished(): Promise<boolean> {
         return this.#headLock.runExclusive(async () => {
-            if (this.#headIds.length > 0) return false;
+            this.pruneExpiredHeadItems();
+            if (this.#headItems.length > 0) return false;
             // The head read also refreshes `queueHasLockedRequests`, so the order matters here.
             await this.listAndLockHead(1);
-            return this.#headIds.length === 0 && !this.#queueHasLockedRequests;
+            this.pruneExpiredHeadItems();
+            return this.#headItems.length === 0 && !this.#queueHasLockedRequests;
         });
     }
 
     /** Must be called with the head lock held. */
     private async ensureHeadIsNonEmpty(signal?: AbortSignal): Promise<void> {
-        if (this.#headIds.length > 1) {
+        this.pruneExpiredHeadItems();
+        if (this.#headItems.length > 1) {
             return;
         }
         await this.listAndLockHead(HEAD_LOCK_LIMIT, signal);
@@ -231,10 +278,21 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
 
         for (const item of head.items) {
             if (this.#inProgressIds.has(item.id)) continue;
-            if (this.#headIds.includes(item.id)) continue;
+            if (this.#headItems.some((entry) => entry.id === item.id)) continue;
             this.cacheRequestInfo(item.id, { wasAlreadyHandled: false });
-            this.#headIds.push(item.id);
+            this.#headItems.push({ id: item.id, lockExpiresAt: parseLockExpiresAt(item.lockExpiresAt) });
         }
+    }
+
+    /** Must be called with the head lock held. */
+    private pruneExpiredHeadItems(now = Date.now()): void {
+        let write = 0;
+        for (const item of this.#headItems) {
+            if (item.lockExpiresAt === undefined || item.lockExpiresAt > now) {
+                this.#headItems[write++] = item;
+            }
+        }
+        this.#headItems.length = write;
     }
 
     private async isKnownOrExists(id: string, signal?: AbortSignal): Promise<boolean> {

@@ -64,6 +64,9 @@ function createMockApiClient() {
             wasAlreadyHandled: false,
         })),
         getRequest: vi.fn(async (_requestId: string) => undefined),
+        prolongRequestLock: vi.fn(async (_requestId: string, options: { lockSecs: number }) => ({
+            lockExpiresAt: new Date(Date.now() + options.lockSecs * 1000),
+        })),
         deleteRequestLock: vi.fn(async () => {}),
     };
 }
@@ -395,5 +398,148 @@ describe('ApifyRequestQueueSharedBackend', () => {
         expect(metadata.handledRequestCount).toBe(0);
         expect(metadata.hadMultipleClients).toBe(true);
         expect(metadata.stats).toEqual({ readCount: 1, writeCount: 2, deleteCount: 3 });
+    });
+
+    test('drops buffered head items whose lock has already expired before hand-off', async () => {
+        const api = createMockApiClient();
+        const now = Date.now();
+        api.listAndLockHead.mockResolvedValueOnce({
+            items: [
+                {
+                    id: id('expired'),
+                    uniqueKey: 'expired',
+                    url: 'https://example.com/expired',
+                    lockExpiresAt: new Date(now - 5_000),
+                },
+                {
+                    id: id('fresh'),
+                    uniqueKey: 'fresh',
+                    url: 'https://example.com/fresh',
+                    lockExpiresAt: new Date(now + 150_000),
+                },
+            ],
+            queueHasLockedRequests: true,
+        } as never);
+        api.getRequest.mockImplementation(
+            async (requestId: string) =>
+                ({ url: 'https://example.com/item', uniqueKey: requestId, id: requestId }) as never,
+        );
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+
+        const fetched = await backend.fetchNextRequest();
+
+        expect(fetched?.id).toBe(id('fresh'));
+        expect(api.getRequest).toHaveBeenCalledTimes(1);
+        expect(api.getRequest).toHaveBeenCalledWith(id('fresh'), expect.anything());
+        expect(api.prolongRequestLock).not.toHaveBeenCalled();
+    });
+
+    test('prolongs locks with less than half the lock window left and leaves fresh locks alone', async () => {
+        const api = createMockApiClient();
+        const now = Date.now();
+        api.listAndLockHead.mockResolvedValueOnce({
+            items: [
+                {
+                    id: id('short'),
+                    uniqueKey: 'short',
+                    url: 'https://example.com/short',
+                    lockExpiresAt: new Date(now + 30_000),
+                },
+                {
+                    id: id('long'),
+                    uniqueKey: 'long',
+                    url: 'https://example.com/long',
+                    lockExpiresAt: new Date(now + 150_000),
+                },
+            ],
+            queueHasLockedRequests: true,
+        } as never);
+        api.getRequest.mockImplementation(
+            async (requestId: string) =>
+                ({ url: 'https://example.com/item', uniqueKey: requestId, id: requestId }) as never,
+        );
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+
+        expect((await backend.fetchNextRequest())?.id).toBe(id('short'));
+        expect(api.prolongRequestLock).toHaveBeenCalledTimes(1);
+        expect(api.prolongRequestLock).toHaveBeenCalledWith(id('short'), { lockSecs: 180 });
+
+        expect((await backend.fetchNextRequest())?.id).toBe(id('long'));
+        expect(api.prolongRequestLock).toHaveBeenCalledTimes(1);
+    });
+
+    test('skips a request when prolonging its lock fails', async () => {
+        const api = createMockApiClient();
+        const now = Date.now();
+        api.listAndLockHead.mockResolvedValueOnce({
+            items: [
+                {
+                    id: id('lost-lock'),
+                    uniqueKey: 'lost-lock',
+                    url: 'https://example.com/lost-lock',
+                    lockExpiresAt: new Date(now + 20_000),
+                },
+                {
+                    id: id('healthy'),
+                    uniqueKey: 'healthy',
+                    url: 'https://example.com/healthy',
+                    lockExpiresAt: new Date(now + 150_000),
+                },
+            ],
+            queueHasLockedRequests: true,
+        } as never);
+        api.prolongRequestLock.mockRejectedValueOnce(new Error('lock expired'));
+        api.getRequest.mockImplementation(
+            async (requestId: string) =>
+                ({ url: 'https://example.com/item', uniqueKey: requestId, id: requestId }) as never,
+        );
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+
+        const fetched = await backend.fetchNextRequest();
+
+        expect(fetched?.id).toBe(id('healthy'));
+        expect(api.prolongRequestLock).toHaveBeenCalledTimes(1);
+        expect(api.getRequest).toHaveBeenCalledTimes(1);
+        expect(api.getRequest).toHaveBeenCalledWith(id('healthy'), expect.anything());
+    });
+
+    test('isEmpty and isFinished prune expired buffered items and re-query the head', async () => {
+        vi.useFakeTimers();
+        try {
+            const now = new Date('2026-12-23T12:00:00.000Z');
+            vi.setSystemTime(now);
+            const api = createMockApiClient();
+            api.listAndLockHead
+                .mockResolvedValueOnce({
+                    items: [
+                        {
+                            id: id('a'),
+                            uniqueKey: 'a',
+                            url: 'https://example.com/a',
+                            lockExpiresAt: new Date(now.getTime() + 10_000),
+                        },
+                        {
+                            id: id('b'),
+                            uniqueKey: 'b',
+                            url: 'https://example.com/b',
+                            lockExpiresAt: new Date(now.getTime() + 10_000),
+                        },
+                    ],
+                    queueHasLockedRequests: false,
+                } as never)
+                .mockResolvedValue({ items: [], queueHasLockedRequests: false } as never);
+            api.getRequest.mockResolvedValue({ ...request('a'), id: id('a') } as never);
+
+            const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+            expect((await backend.fetchNextRequest())?.id).toBe(id('a'));
+
+            vi.setSystemTime(now.getTime() + 11_000);
+
+            await expect(backend.isEmpty()).resolves.toBe(true);
+            await expect(backend.isFinished()).resolves.toBe(true);
+            expect(api.listAndLockHead).toHaveBeenCalledTimes(3);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
