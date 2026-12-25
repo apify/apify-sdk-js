@@ -1,7 +1,6 @@
 import type {
     AbortableOptions,
     BatchAddRequestsResult,
-    ProcessedRequest,
     QueueOperationInfo,
     RequestQueueOperationOptions,
     RequestSchema,
@@ -67,39 +66,26 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
         requests: RequestSchema[],
         options: RequestQueueOperationOptions = {},
     ): Promise<BatchAddRequestsResult> {
-        const { forefront = false, signal } = options;
-
         // Skip requests this client already knows reached the platform — a platform write costs an
         // API call and a paid write operation. Whether such a request has been handled in the
         // meantime by another client is unknowable locally, so report its last known state.
-        const alreadyPresent: ProcessedRequest[] = [];
-        const newRequests: RequestSchema[] = [];
-        for (const request of requests) {
-            const id = this.requestIdFromUniqueKey(request.uniqueKey);
-            const cached = this.#cachedRequestInfo.get(id);
-            if (cached) {
-                alreadyPresent.push({
+        return this.executeAddBatch(
+            requests,
+            options,
+            (id, request) => {
+                const cached = this.#cachedRequestInfo.get(id);
+                if (!cached) return undefined;
+                return {
                     requestId: id,
                     uniqueKey: request.uniqueKey,
                     wasAlreadyPresent: true,
                     wasAlreadyHandled: cached.wasAlreadyHandled || request.handledAt != null,
-                });
-            } else {
-                newRequests.push(request);
-            }
-        }
-
-        let result: BatchAddRequestsResult = { processedRequests: [], unprocessedRequests: [] };
-        if (newRequests.length > 0) {
-            result = await this.sendBatch(newRequests, forefront, signal);
-            for (const processed of result.processedRequests) {
+                };
+            },
+            (_request, processed) => {
                 this.cacheRequestInfo(processed.requestId, { wasAlreadyHandled: processed.wasAlreadyHandled });
-            }
-        }
-
-        result.processedRequests.push(...alreadyPresent);
-        this.finishBatchAdd(result);
-        return result;
+            },
+        );
     }
 
     async getRequest(uniqueKey: string): Promise<UpdateRequestSchema | undefined> {
@@ -208,11 +194,12 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
     }
 
     async isFinished(): Promise<boolean> {
+        if (this.hasInFlightAdds) return false;
         return this.#headLock.runExclusive(async () => {
-            if (this.#headIds.length > 0) return false;
+            if (this.hasInFlightAdds || this.#headIds.length > 0) return false;
             // The head read also refreshes `queueHasLockedRequests`, so the order matters here.
             await this.listAndLockHead(1);
-            return this.#headIds.length === 0 && !this.#queueHasLockedRequests;
+            return !this.hasInFlightAdds && this.#headIds.length === 0 && !this.#queueHasLockedRequests;
         });
     }
 

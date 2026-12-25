@@ -1,7 +1,6 @@
 import type {
     AbortableOptions,
     BatchAddRequestsResult,
-    ProcessedRequest,
     QueueOperationInfo,
     RequestQueueOperationOptions,
     RequestSchema,
@@ -65,51 +64,36 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
         requests: RequestSchema[],
         options: RequestQueueOperationOptions = {},
     ): Promise<BatchAddRequestsResult> {
-        const { forefront = false, signal } = options;
         await (this.#initCachesPromise ??= this.initCaches());
 
-        // Split the batch into requests we already know about (dedup them locally — a platform
-        // write costs an API call and a paid write operation) and genuinely new ones.
-        const alreadyPresent: ProcessedRequest[] = [];
-        const newRequests: RequestSchema[] = [];
-        for (const request of requests) {
-            const id = this.requestIdFromUniqueKey(request.uniqueKey);
-            if (this.#handledIds.has(id)) {
-                alreadyPresent.push({
-                    requestId: id,
-                    uniqueKey: request.uniqueKey,
-                    wasAlreadyPresent: true,
-                    wasAlreadyHandled: true,
-                });
-            } else if (this.#cachedRequests.get(id)) {
-                alreadyPresent.push({
-                    requestId: id,
-                    uniqueKey: request.uniqueKey,
-                    wasAlreadyPresent: true,
-                    wasAlreadyHandled: request.handledAt != null,
-                });
-            } else {
-                newRequests.push(request);
-            }
-        }
-
-        let result: BatchAddRequestsResult = { processedRequests: [], unprocessedRequests: [] };
-        if (newRequests.length > 0) {
-            result = await this.sendBatch(newRequests, forefront, signal);
-
-            // Commit the accepted requests to the local caches and the head estimate. The platform
-            // response is authoritative — a request it reports as already handled (e.g. handled by
-            // a previous run of a resurrected Actor beyond the prefetch limit) must not re-enter
-            // the head.
-            const processedByKey = new Map(
-                result.processedRequests.map((processed) => [processed.uniqueKey, processed]),
-            );
-            for (const request of newRequests) {
-                const processed = processedByKey.get(request.uniqueKey);
-                if (!processed) continue; // rejected by the platform, reported in `unprocessedRequests`
+        return this.executeAddBatch(
+            requests,
+            options,
+            (id, request) => {
+                if (this.#handledIds.has(id)) {
+                    return {
+                        requestId: id,
+                        uniqueKey: request.uniqueKey,
+                        wasAlreadyPresent: true,
+                        wasAlreadyHandled: true,
+                    };
+                }
+                if (this.#cachedRequests.get(id)) {
+                    return {
+                        requestId: id,
+                        uniqueKey: request.uniqueKey,
+                        wasAlreadyPresent: true,
+                        wasAlreadyHandled: request.handledAt != null,
+                    };
+                }
+                return undefined;
+            },
+            (request, processed, forefront) => {
+                // Commit accepted requests only after the platform confirms them. A request
+                // already handled elsewhere stays out of the cache and the local head.
                 if (processed.wasAlreadyHandled) {
                     this.#handledIds.add(processed.requestId);
-                    continue;
+                    return;
                 }
                 this.cacheRequest({ ...request, id: processed.requestId });
                 if (forefront) {
@@ -117,12 +101,8 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
                 } else {
                     this.#headIds.push(processed.requestId);
                 }
-            }
-        }
-
-        result.processedRequests.push(...alreadyPresent);
-        this.finishBatchAdd(result);
-        return result;
+            },
+        );
     }
 
     async getRequest(uniqueKey: string): Promise<UpdateRequestSchema | undefined> {
@@ -245,7 +225,8 @@ export class ApifyRequestQueueSingleBackend extends ApifyRequestQueueBackend {
     }
 
     async isFinished(): Promise<boolean> {
-        return (await this.isEmpty()) && this.#inProgressIds.size === 0;
+        if (this.hasInFlightAdds) return false;
+        return (await this.isEmpty()) && this.#inProgressIds.size === 0 && !this.hasInFlightAdds;
     }
 
     private async ensureHeadIsNonEmpty(signal?: AbortSignal): Promise<void> {
