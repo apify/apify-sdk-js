@@ -166,7 +166,7 @@ jobs:
                       contents: write
 
             - name: Create release
-              uses: softprops/action-gh-release@v3.1.0
+              uses: softprops/action-gh-release@v3.1.1
               with:
                   # The `token` input, which defaults to the workflow's GITHUB_TOKEN, takes precedence over a GITHUB_TOKEN env variable.
                   token: ${{ steps.app-token.outputs.token }}
