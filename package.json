@@ -102,7 +102,7 @@
         "crawlee": "^4.0.1",
         "husky": "^9.1.7",
         "lint-staged": "^17.7.0",
-        "oxfmt": "0.83.0",
+        "oxfmt": "0.84.0",
         "oxlint": "1.99.0",
         "oxlint-tsgolint": "7.1.2000",
         "playwright": "^1.66.0",
