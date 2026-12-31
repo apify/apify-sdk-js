@@ -317,6 +317,52 @@ describe('ApifyRequestQueueSharedBackend', () => {
         await expect(backend.isFinished()).resolves.toBe(true);
     });
 
+    test('isFinished stays false while a fetched request is still in progress', async () => {
+        const api = createMockApiClient();
+        api.listAndLockHead
+            .mockResolvedValueOnce({
+                items: [{ id: id('a'), uniqueKey: 'a', url: 'https://example.com/a' }],
+                queueHasLockedRequests: false,
+            } as never)
+            .mockResolvedValue({ items: [], queueHasLockedRequests: false } as never);
+        api.getRequest.mockResolvedValue({ ...request('a'), id: id('a') } as never);
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+
+        const fetched = (await backend.fetchNextRequest())!;
+        await expect(backend.isFinished()).resolves.toBe(false);
+
+        await backend.markRequestAsHandled(fetched);
+        await expect(backend.isFinished()).resolves.toBe(true);
+    });
+
+    test('isFinished confirms locally known unhandled requests when head is empty', async () => {
+        const api = createMockApiClient();
+        api.listAndLockHead.mockResolvedValue({ items: [], queueHasLockedRequests: false } as never);
+        api.getRequest.mockResolvedValueOnce({ ...request('a'), id: id('a') } as never);
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+
+        await backend.addBatchOfRequests([request('a')]);
+        await expect(backend.isFinished()).resolves.toBe(false);
+
+        api.getRequest.mockResolvedValueOnce({
+            ...request('a', { handledAt: '2025-01-01T00:00:00.000Z' }),
+            id: id('a'),
+        } as never);
+        await expect(backend.isFinished()).resolves.toBe(true);
+    });
+
+    test('isFinished clears locally known unhandled requests missing on the platform', async () => {
+        const api = createMockApiClient();
+        api.listAndLockHead.mockResolvedValue({ items: [], queueHasLockedRequests: false } as never);
+        api.getRequest.mockResolvedValueOnce(undefined as never);
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+
+        await backend.addBatchOfRequests([request('a')]);
+        await expect(backend.isFinished()).resolves.toBe(true);
+        await expect(backend.isFinished()).resolves.toBe(true);
+        expect(api.getRequest).toHaveBeenCalledTimes(1);
+    });
+
     test('reclaiming updates the request, releases its lock, and passes forefront through', async () => {
         const api = createMockApiClient();
         api.listAndLockHead.mockResolvedValueOnce({

@@ -48,6 +48,9 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
     /** Ids of requests currently being processed by this client. */
     readonly #inProgressIds = new Set<string>();
 
+    /** Ids of requests this client knows to be unhandled on the platform. */
+    readonly #unhandledIds = new Set<string>();
+
     /** Whether the last head read reported any locked requests left in the queue (any client's). */
     #queueHasLockedRequests?: boolean;
 
@@ -94,6 +97,11 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
             result = await this.sendBatch(newRequests, forefront, signal);
             for (const processed of result.processedRequests) {
                 this.cacheRequestInfo(processed.requestId, { wasAlreadyHandled: processed.wasAlreadyHandled });
+                if (processed.wasAlreadyHandled) {
+                    this.#unhandledIds.delete(processed.requestId);
+                } else {
+                    this.#unhandledIds.add(processed.requestId);
+                }
             }
         }
 
@@ -133,9 +141,11 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
         }
         if (request.handledAt) {
             // Handled by another client in the meantime.
+            this.#unhandledIds.delete(id);
             this.cacheRequestInfo(id, { wasAlreadyHandled: true });
             return undefined;
         }
+        this.#unhandledIds.add(id);
         this.#inProgressIds.add(id);
         return request;
     }
@@ -149,6 +159,7 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
         // added as a side effect (the platform update endpoint would upsert it).
         if (!(await this.isKnownOrExists(id, signal))) {
             this.#inProgressIds.delete(id);
+            this.#unhandledIds.delete(id);
             return undefined;
         }
 
@@ -156,6 +167,7 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
         const info = await this.updateRequestOnPlatform({ ...request, id, handledAt }, undefined, signal);
 
         this.#inProgressIds.delete(id);
+        this.#unhandledIds.delete(id);
         this.cacheRequestInfo(id, { wasAlreadyHandled: true });
         if (!info.wasAlreadyHandled) {
             this.estimatedHandledRequestCount += 1;
@@ -172,6 +184,7 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
         // Same contract as `markRequestAsHandled` — never insert as a side effect.
         if (!(await this.isKnownOrExists(id, signal))) {
             this.#inProgressIds.delete(id);
+            this.#unhandledIds.delete(id);
             return undefined;
         }
 
@@ -191,6 +204,7 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
             }
 
             this.#inProgressIds.delete(id);
+            this.#unhandledIds.add(id);
             this.cacheRequestInfo(id, { wasAlreadyHandled: false });
             if (info.wasAlreadyHandled) {
                 this.estimatedHandledRequestCount -= 1;
@@ -209,10 +223,22 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
 
     async isFinished(): Promise<boolean> {
         return this.#headLock.runExclusive(async () => {
-            if (this.#headIds.length > 0) return false;
+            if (this.#headIds.length > 0 || this.#inProgressIds.size > 0) return false;
             // The head read also refreshes `queueHasLockedRequests`, so the order matters here.
             await this.listAndLockHead(1);
-            return this.#headIds.length === 0 && !this.#queueHasLockedRequests;
+            if (this.#headIds.length > 0 || this.#queueHasLockedRequests) return false;
+            // Confirm locally known unhandled requests by id before trusting an empty,
+            // eventually consistent head read.
+            for (const id of [...this.#unhandledIds]) {
+                const request = await this.getRequestById(id);
+                if (!request || request.handledAt) {
+                    this.#unhandledIds.delete(id);
+                    this.cacheRequestInfo(id, { wasAlreadyHandled: true });
+                } else {
+                    return false;
+                }
+            }
+            return true;
         });
     }
 
@@ -233,6 +259,7 @@ export class ApifyRequestQueueSharedBackend extends ApifyRequestQueueBackend {
             if (this.#inProgressIds.has(item.id)) continue;
             if (this.#headIds.includes(item.id)) continue;
             this.cacheRequestInfo(item.id, { wasAlreadyHandled: false });
+            this.#unhandledIds.add(item.id);
             this.#headIds.push(item.id);
         }
     }
