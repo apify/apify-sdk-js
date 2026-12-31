@@ -255,6 +255,127 @@ describe('ApifyRequestQueueSingleBackend', () => {
         const backend = new ApifyRequestQueueSingleBackend(asApiClient(createMockApiClient()));
         await expect(backend.purge()).rejects.toThrow(/not supported on the Apify platform/);
     });
+
+    test('deduplicates concurrent addBatchOfRequests calls for the same request', async () => {
+        const api = createMockApiClient();
+        let releaseFirst!: () => void;
+        const firstGate = new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+        });
+
+        api.batchAddRequests.mockImplementationOnce(async (requests: { uniqueKey: string }[]) => {
+            await firstGate;
+            return {
+                processedRequests: requests.map((req) => ({
+                    requestId: id(req.uniqueKey),
+                    uniqueKey: req.uniqueKey,
+                    wasAlreadyPresent: false,
+                    wasAlreadyHandled: false,
+                })),
+                unprocessedRequests: [],
+            };
+        });
+
+        const backend = new ApifyRequestQueueSingleBackend(asApiClient(api));
+
+        const p1 = backend.addBatchOfRequests([request('dup'), request('only1')]);
+        // Wait for the one-time initCaches prefetch to hand off into sendBatch().
+        await vi.waitFor(() => expect(api.batchAddRequests).toHaveBeenCalledTimes(1));
+
+        const p2 = backend.addBatchOfRequests([request('dup'), request('only2')]);
+        await vi.waitFor(() => expect(api.batchAddRequests).toHaveBeenCalledTimes(2));
+
+        expect(api.batchAddRequests.mock.calls[0][0].map((r) => r.uniqueKey)).toEqual(['dup', 'only1']);
+        expect(api.batchAddRequests.mock.calls[1][0].map((r) => r.uniqueKey)).toEqual(['only2']);
+
+        releaseFirst();
+        const [r1, r2] = await Promise.all([p1, p2]);
+
+        expect(r1.processedRequests).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ uniqueKey: 'dup', wasAlreadyPresent: false }),
+                expect.objectContaining({ uniqueKey: 'only1', wasAlreadyPresent: false }),
+            ]),
+        );
+        expect(r2.processedRequests).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ uniqueKey: 'only2', wasAlreadyPresent: false }),
+                expect.objectContaining({ uniqueKey: 'dup', wasAlreadyPresent: true }),
+            ]),
+        );
+
+        // Single mode must not push `dup` onto the local head twice.
+        const fetched: string[] = [];
+        for (;;) {
+            const next = await backend.fetchNextRequest();
+            if (!next) break;
+            fetched.push(next.uniqueKey);
+            await backend.markRequestAsHandled(next);
+        }
+        expect(fetched.sort()).toEqual(['dup', 'only1', 'only2']);
+        expect((await backend.getMetadata()).totalRequestCount).toBe(3);
+    });
+
+    test('deduplicates repeated uniqueKey within a single addBatchOfRequests call', async () => {
+        const api = createMockApiClient();
+        const backend = new ApifyRequestQueueSingleBackend(asApiClient(api));
+
+        const result = await backend.addBatchOfRequests([request('same'), request('same')]);
+
+        expect(api.batchAddRequests).toHaveBeenCalledTimes(1);
+        expect(api.batchAddRequests.mock.calls[0][0]).toHaveLength(1);
+        expect(result.processedRequests).toEqual([
+            expect.objectContaining({ uniqueKey: 'same', wasAlreadyPresent: false }),
+            expect.objectContaining({ uniqueKey: 'same', wasAlreadyPresent: true }),
+        ]);
+        expect((await backend.getMetadata()).totalRequestCount).toBe(1);
+    });
+
+    test('concurrent caller does not report added when first add fails or returns unprocessed', async () => {
+        const api = createMockApiClient();
+        let rejectFirst!: (err: Error) => void;
+        api.batchAddRequests.mockImplementationOnce(
+            () =>
+                new Promise((_, reject) => {
+                    rejectFirst = reject;
+                }),
+        );
+
+        const backend = new ApifyRequestQueueSingleBackend(asApiClient(api));
+        const p1 = backend.addBatchOfRequests([request('a')]);
+        await vi.waitFor(() => expect(api.batchAddRequests).toHaveBeenCalledTimes(1));
+        const p2 = backend.addBatchOfRequests([request('a')]);
+
+        rejectFirst(new Error('network error'));
+        await expect(p1).rejects.toThrow('network error');
+        await expect(p2).rejects.toThrow('Failed to add 1 request(s)');
+
+        // Same behavior for platform-reported `unprocessedRequests` + subsequent retry succeeds.
+        let resolveUnprocessed!: (val: unknown) => void;
+        api.batchAddRequests.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveUnprocessed = resolve;
+                }) as never,
+        );
+
+        const p3 = backend.addBatchOfRequests([request('a')]);
+        await vi.waitFor(() => expect(api.batchAddRequests).toHaveBeenCalledTimes(2));
+        const p4 = backend.addBatchOfRequests([request('a')]);
+
+        resolveUnprocessed({
+            processedRequests: [],
+            unprocessedRequests: [{ uniqueKey: 'a', url: 'https://example.com/a' }],
+        });
+        await expect(p3).rejects.toThrow('Failed to add 1 request(s)');
+        await expect(p4).rejects.toThrow('Failed to add 1 request(s)');
+
+        const retry = await backend.addBatchOfRequests([request('a')]);
+        expect(api.batchAddRequests).toHaveBeenCalledTimes(3);
+        expect(retry.processedRequests).toEqual([
+            expect.objectContaining({ uniqueKey: 'a', wasAlreadyPresent: false }),
+        ]);
+    });
 });
 
 describe('ApifyRequestQueueSharedBackend', () => {
@@ -395,5 +516,164 @@ describe('ApifyRequestQueueSharedBackend', () => {
         expect(metadata.handledRequestCount).toBe(0);
         expect(metadata.hadMultipleClients).toBe(true);
         expect(metadata.stats).toEqual({ readCount: 1, writeCount: 2, deleteCount: 3 });
+    });
+
+    test('deduplicates concurrent addBatchOfRequests calls for the same request', async () => {
+        const api = createMockApiClient();
+        let releaseFirst!: () => void;
+        const firstGate = new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+        });
+
+        api.batchAddRequests.mockImplementationOnce(async (requests: { uniqueKey: string }[]) => {
+            await firstGate;
+            return {
+                processedRequests: requests.map((req) => ({
+                    requestId: id(req.uniqueKey),
+                    uniqueKey: req.uniqueKey,
+                    wasAlreadyPresent: false,
+                    wasAlreadyHandled: false,
+                })),
+                unprocessedRequests: [],
+            };
+        });
+
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+        const p1 = backend.addBatchOfRequests([request('dup'), request('only1')]);
+        const p2 = backend.addBatchOfRequests([request('dup'), request('only2')]);
+
+        expect(api.batchAddRequests).toHaveBeenCalledTimes(2);
+        expect(api.batchAddRequests.mock.calls[0][0].map((r) => r.uniqueKey)).toEqual(['dup', 'only1']);
+        expect(api.batchAddRequests.mock.calls[1][0].map((r) => r.uniqueKey)).toEqual(['only2']);
+
+        releaseFirst();
+        const [r1, r2] = await Promise.all([p1, p2]);
+
+        expect(r1.processedRequests).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ uniqueKey: 'dup', wasAlreadyPresent: false }),
+                expect.objectContaining({ uniqueKey: 'only1', wasAlreadyPresent: false }),
+            ]),
+        );
+        expect(r2.processedRequests).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ uniqueKey: 'only2', wasAlreadyPresent: false }),
+                expect.objectContaining({ uniqueKey: 'dup', wasAlreadyPresent: true }),
+            ]),
+        );
+    });
+
+    test('concurrent caller does not report added when first add fails or returns unprocessed', async () => {
+        const api = createMockApiClient();
+        let resolveUnprocessed!: (val: unknown) => void;
+        api.batchAddRequests.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveUnprocessed = resolve;
+                }) as never,
+        );
+
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+        const p1 = backend.addBatchOfRequests([request('a')]);
+        const p2 = backend.addBatchOfRequests([request('a')]);
+
+        resolveUnprocessed({
+            processedRequests: [],
+            unprocessedRequests: [{ uniqueKey: 'a', url: 'https://example.com/a' }],
+        });
+
+        await expect(p1).rejects.toThrow('Failed to add 1 request(s)');
+        await expect(p2).rejects.toThrow('Failed to add 1 request(s)');
+
+        let rejectSecond!: (err: Error) => void;
+        api.batchAddRequests.mockImplementationOnce(
+            () =>
+                new Promise((_, reject) => {
+                    rejectSecond = reject;
+                }),
+        );
+
+        const p3 = backend.addBatchOfRequests([request('a')]);
+        const p4 = backend.addBatchOfRequests([request('a')]);
+        rejectSecond(new Error('timeout'));
+
+        await expect(p3).rejects.toThrow('timeout');
+        await expect(p4).rejects.toThrow('Failed to add 1 request(s)');
+
+        const retry = await backend.addBatchOfRequests([request('a')]);
+        expect(retry.processedRequests).toEqual([
+            expect.objectContaining({ uniqueKey: 'a', wasAlreadyPresent: false }),
+        ]);
+    });
+
+    test('isFinished returns false while an addBatchOfRequests call is in flight', async () => {
+        const api = createMockApiClient();
+        let releaseBatch!: () => void;
+        api.batchAddRequests.mockImplementationOnce(async (requests: { uniqueKey: string }[]) => {
+            await new Promise<void>((resolve) => {
+                releaseBatch = resolve;
+            });
+            return {
+                processedRequests: requests.map((req) => ({
+                    requestId: id(req.uniqueKey),
+                    uniqueKey: req.uniqueKey,
+                    wasAlreadyPresent: false,
+                    wasAlreadyHandled: false,
+                })),
+                unprocessedRequests: [],
+            };
+        });
+
+        const backend = new ApifyRequestQueueSharedBackend(asApiClient(api));
+        const pendingAdd = backend.addBatchOfRequests([request('a')]);
+
+        await expect(backend.isFinished()).resolves.toBe(false);
+        expect(api.listAndLockHead).not.toHaveBeenCalled();
+
+        releaseBatch();
+        await pendingAdd;
+
+        // Also stays false if an add starts while `listAndLockHead` is in flight.
+        let releaseHead!: () => void;
+        api.listAndLockHead.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    releaseHead = () =>
+                        resolve({
+                            items: [],
+                            limit: 1,
+                            lockSecs: 180,
+                            queueModifiedAt: new Date(),
+                            hadMultipleClients: false,
+                            queueHasLockedRequests: false,
+                            clientKey: 'client-key',
+                        } as never);
+                }) as never,
+        );
+        const finishedCheck = backend.isFinished();
+        await vi.waitFor(() => expect(api.listAndLockHead).toHaveBeenCalledTimes(1));
+
+        let releaseSecondBatch!: () => void;
+        api.batchAddRequests.mockImplementationOnce(async (requests: { uniqueKey: string }[]) => {
+            await new Promise<void>((resolve) => {
+                releaseSecondBatch = resolve;
+            });
+            return {
+                processedRequests: requests.map((req) => ({
+                    requestId: id(req.uniqueKey),
+                    uniqueKey: req.uniqueKey,
+                    wasAlreadyPresent: false,
+                    wasAlreadyHandled: false,
+                })),
+                unprocessedRequests: [],
+            };
+        });
+        const secondAdd = backend.addBatchOfRequests([request('b')]);
+        releaseHead();
+        await expect(finishedCheck).resolves.toBe(false);
+
+        releaseSecondBatch();
+        await secondAdd;
+        await expect(backend.isFinished()).resolves.toBe(true);
     });
 });
