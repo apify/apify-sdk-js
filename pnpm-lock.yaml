@@ -239,7 +239,7 @@ importers:
         version: 2.9.1
       ws:
         specifier: ^8.23.3
-        version: 8.23.3
+        version: 8.23.4
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -9671,8 +9671,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.23.3:
-    resolution: {integrity: sha512-ezVYJPCegmCKBHT601xMRCmEkPIfkpOPwDjbAtrqG2JTYl5BlJgC5EUDoHRCq81oSMoqA0Tr0S4pns1xtL+PSg==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -19411,7 +19411,7 @@ snapshots:
       devtools-protocol: 0.0.1756183
       typed-query-selector: 2.12.4
       webdriver-bidi-protocol: 1.0.2
-      ws: 8.23.3
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - proxy-agent
@@ -20719,7 +20719,7 @@ snapshots:
       sockjs: 0.3.24
       spdy: 4.0.2(supports-color@8.1.1)
       webpack-dev-middleware: 7.4.6(webpack@5.113.0(@swc/core@1.16.31)(@swc/html@1.16.31)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.35))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.35)(svgo@3.3.5))
-      ws: 8.23.3
+      ws: 8.23.4
     optionalDependencies:
       webpack: 5.113.0(@swc/core@1.16.31)(@swc/html@1.16.31)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.35))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.35)(svgo@3.3.5)
     transitivePeerDependencies:
@@ -20837,7 +20837,7 @@ snapshots:
 
   ws@7.5.15: {}
 
-  ws@8.23.3: {}
+  ws@8.23.4: {}
 
   wsl-utils@0.1.0:
     dependencies:
