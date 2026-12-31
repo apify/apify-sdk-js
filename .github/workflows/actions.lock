@@ -36,8 +36,8 @@ workflows:
         - 'actions/setup-node@v7.2.0'
         - 'apify/actions@v1.18.0'
         - 'lycheeverse/lychee-action@v2.9.0'
-        - 'peter-evans/create-or-update-comment@v5.0.0'
-        - 'peter-evans/find-comment@v4.0.0'
+        - 'peter-evans/create-or-update-comment@v5.0.2'
+        - 'peter-evans/find-comment@v4.0.1'
     '.github/workflows/test-e2e.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
@@ -162,14 +162,14 @@ dependencies:
         commit: 'sha1-e7477775783ea5526144ba13e8db5eec57747ce8'
         owner_id: 74027027
         repo_id: 320929718
-    'peter-evans/create-or-update-comment@v5.0.0':
-        ref: 'v5.0.0'
-        commit: 'sha1-e8674b075228eee787fea43ef493e45ece1004c9'
+    'peter-evans/create-or-update-comment@v5.0.2':
+        ref: 'v5.0.2'
+        commit: 'sha1-e9ce7558a3004160b6faead2e02f5b034f67f4ce'
         owner_id: 18365890
         repo_id: 223708643
-    'peter-evans/find-comment@v4.0.0':
-        ref: 'v4.0.0'
-        commit: 'sha1-b30e6a3c0ed37e7c023ccd3f1db5c6c0b0c23aad'
+    'peter-evans/find-comment@v4.0.1':
+        ref: 'v4.0.1'
+        commit: 'sha1-7bb51b3866e660a7eb06e08a0cf7d91463c82b67'
         owner_id: 18365890
         repo_id: 256447541
     'pierotofy/set-swap-space@49819abfb41bd9b44fb781159c033dba90353a7c':
